@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import {geoToVector, sphereLines} from './globe-geometry.js';
+import {addEarth, sky} from './atmosphere.js';
+import {geoToVector} from './globe-geometry.js';
+import {WindPath} from './wind-path.js';
 import {WindTrails} from './wind-trails.js';
 
 // Every color here is a display value, as in CSS; nothing is converted.
@@ -7,116 +9,47 @@ THREE.ColorManagement.enabled = false;
 
 const RAD = Math.PI / 180;
 const FOV = 30;
-const HOME = {lon: -32, lat: 22, scale: 1.2};
+const HOME = {lon: -35, lat: 28, scale: 1};
 const ZOOM = [.7, 3.5];
 const MAX_VIEW_LAT = 86;
 // Trail length grows with the globe, so a count in proportion to its radius
 // (trails per CSS pixel) keeps the density even at any size.
-const TRAILS_PER_PIXEL = 64;
-const STROKE = 1.5; // trail width at its head, in CSS pixels
-const COLORS = {background: '#070b10', ocean: '#0d1721', ground: '#252d35', coast: '#7b8893', border: '#3e4952'};
-// Lightness rises steadily with speed (CIE L* 53 to 95), so the fastest winds are
-// the brightest marks, and the calmest still read over ocean and land.
-export const PALETTE = ['#5582b2', '#8086c2', '#b483bb', '#e48a80', '#f5a561', '#facb6c', '#fdf2b5'];
+const TRAILS_PER_PIXEL = 102;
+const STROKE = 1.35;
+export const PALETTE = ['#3979dd', '#42b9fa', '#4affe1', '#cdffc3', '#ffd57a', '#ff8754', '#ff5765'];
 
 const clamp = THREE.MathUtils.clamp;
 const shortest = degrees => ((degrees + 540) % 360) - 180;
 
 export class WindGlobe {
-  constructor(canvas, {onPick, onFrame, reducedMotion}) {
-    Object.assign(this, {canvas, onPick, onFrame, reducedMotion, paused: false, dirty: true,
+  constructor(canvas, {onPick, onFrame, onTravel, reducedMotion}) {
+    Object.assign(this, {canvas, onPick, onFrame, onTravel, reducedMotion, paused: false, dirty: true,
       home: {...HOME}, view: {...HOME}, target: {...HOME}, velocity: {lon: 0, lat: 0}, pointers: new Map(),
       layout: {width: 1, height: 1, radius: 0}});
     const coarse = matchMedia('(pointer: coarse)').matches;
     this.renderer = new THREE.WebGLRenderer({canvas, antialias: true, powerPreference: 'high-performance'});
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-    this.renderer.setClearColor(COLORS.background);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(FOV, 1, .01, 30);
     this.raycaster = new THREE.Raycaster();
 
-    // Ocean and land on an equirectangular texture; the land is painted once it loads.
-    const surface = Object.assign(document.createElement('canvas'), {width: coarse ? 2048 : 4096, height: coarse ? 1024 : 2048});
-    const paint = surface.getContext('2d');
-    paint.fillStyle = COLORS.ocean;
-    paint.fillRect(0, 0, surface.width, surface.height);
-    const texture = new THREE.CanvasTexture(surface);
-    texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    this.scene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 144, 96), new THREE.ShaderMaterial({
-      uniforms: {uMap: {value: texture}},
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        varying float vFacing;
-        void main() {
-          vUv = uv;
-          vec4 world = modelMatrix * vec4(position, 1.);
-          vFacing = dot(normalize(world.xyz), normalize(cameraPosition - world.xyz));
-          gl_Position = projectionMatrix * viewMatrix * world;
-        }`,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D uMap;
-        varying vec2 vUv;
-        varying float vFacing;
-        void main() {
-          // A gentle darkening toward the edge is all the shading the sphere needs.
-          gl_FragColor = vec4(texture2D(uMap, vUv).rgb * mix(.58, 1., smoothstep(0., .7, vFacing)), 1.);
-        }`,
-    })));
-
-    // A thin glow just outside the edge, measured from where each view ray passes the globe.
-    const rim = new THREE.Mesh(new THREE.SphereGeometry(1.12, 96, 64), new THREE.ShaderMaterial({
-      side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-      vertexShader: /* glsl */ `
-        varying vec3 vWorld;
-        void main() {
-          vWorld = (modelMatrix * vec4(position, 1.)).xyz;
-          gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.);
-        }`,
-      fragmentShader: /* glsl */ `
-        varying vec3 vWorld;
-        void main() {
-          float miss = length(cross(normalize(vWorld - cameraPosition), cameraPosition));
-          gl_FragColor = vec4(vec3(.32, .47, .62) * pow(1. - smoothstep(1., 1.12, miss), 4.) * .42, 1.);
-        }`,
-    }));
-    rim.renderOrder = 1;
-    this.scene.add(rim);
-
-    this.trails = new WindTrails({capacity: coarse ? 12000 : 32000, points: coarse ? 18 : 26, palette: PALETTE});
+    this.scene.background = sky();
+    this.trails = new WindTrails({capacity: coarse ? 18000 : 48000, points: coarse ? 14 : 18, palette: PALETTE});
+    this.loadMap = addEarth(this.scene, this.renderer, coarse, this.trails.material.uniforms, () => { this.dirty = true; });
     this.trails.mesh.renderOrder = 3;
-    this.scene.add(this.trails.mesh);
+    this.path = new WindPath();
+    this.scene.add(this.trails.mesh, this.path);
 
     // The chosen point: a dot in a ring, sized in CSS pixels (placeCamera keeps them so).
     this.marker = new THREE.Group();
     for (const [inner, outer, color, opacity] of [[0, 2.4, 0xffffff, 1], [5.6, 7, 0xffffff, .95], [7, 8.6, 0x070b10, .5]]) {
       const ring = new THREE.Mesh(new THREE.RingGeometry(inner, outer, 40),
         new THREE.MeshBasicMaterial({color, transparent: true, opacity, depthWrite: false}));
-      ring.renderOrder = 4;
+      ring.renderOrder = 5;
       this.marker.add(ring);
     }
     this.marker.visible = false;
     this.scene.add(this.marker);
-
-    const {d3, topojson} = window;
-    Promise.all(['land', 'countries'].map(name => d3.json(new URL(`data/${name}-110m.json`, import.meta.url))))
-      .then(([land, countries]) => {
-        paint.fillStyle = COLORS.ground;
-        paint.beginPath();
-        d3.geoPath(d3.geoEquirectangular().translate([surface.width / 2, surface.height / 2]).scale(surface.width / (2 * Math.PI)), paint)(
-          topojson.feature(land, land.objects.land));
-        paint.fill();
-        texture.needsUpdate = true;
-        for (const [mesh, radius, color, opacity] of [
-          [topojson.mesh(countries, countries.objects.countries, (a, b) => a !== b), 1.001, COLORS.border, .7],
-          [topojson.mesh(land, land.objects.land), 1.0015, COLORS.coast, .75],
-        ]) {
-          const lines = new THREE.LineSegments(sphereLines(mesh.coordinates, radius),
-            new THREE.LineBasicMaterial({color, transparent: true, opacity, depthWrite: false}));
-          lines.renderOrder = 2;
-          this.scene.add(lines);
-        }
-        this.dirty = true;
-      });
 
     this.bindPointer();
     let last = 0, slowFrames = 0;
@@ -131,6 +64,7 @@ export class WindGlobe {
       const animating = Boolean(this.trails.grid) && !this.paused;
       if (animating) {
         this.trails.step(dt);
+        if (this.path.visible) this.path.material.uniforms.time.value += dt;
         // Thin the trails if frames run long, so the motion stays smooth.
         slowFrames = dt > 1 / 40 ? slowFrames + 1 : Math.max(0, slowFrames - 2);
         if (slowFrames > 45 && this.trails.count > 3000) {
@@ -163,6 +97,7 @@ export class WindGlobe {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.setViewOffset(width, height, width / 2 - x, height / 2 - y, width, height);
+    this.path.material.uniforms.viewport.value.set(width, height);
     this.trails.setViewport(width * pixelRatio, height * pixelRatio, STROKE * pixelRatio);
     this.trails.setCount(Math.max(4000, radius * TRAILS_PER_PIXEL));
     this.placeCamera();
@@ -182,6 +117,11 @@ export class WindGlobe {
     this.camera.lookAt(0, 0, 0);
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
+    const shade = clamp((this.view.scale - 1) * 2, 0, 1);
+    if (shade !== this.shade) {
+      this.canvas.parentElement.style.setProperty('--shade', shade);
+      this.shade = shade;
+    }
     this.marker.scale.setScalar(1 / this.pixelsPerRadian());
     this.dirty = true;
   }
@@ -189,7 +129,35 @@ export class WindGlobe {
   /** Glide the view toward its target, and coast after a flick. Returns whether it moved. */
   ease(dt) {
     const {view, target, velocity} = this;
-    if (this.pointers.size) return false;
+    if (this.pointers.size || (this.following && this.paused)) return false;
+    if (this.flight) {
+      const flight = this.flight;
+      const t = Math.min(1, (flight.elapsed += dt) / flight.duration);
+      const k = t * t * (3 - 2 * t);
+      view.lon = shortest(flight.lon + shortest(target.lon - flight.lon) * k);
+      view.lat = THREE.MathUtils.lerp(flight.lat, target.lat, k);
+      view.scale = THREE.MathUtils.lerp(flight.scale, target.scale, k)
+        - flight.lift * Math.sin(k * Math.PI);
+      if (t === 1) this.flight = null;
+      return true;
+    }
+    if (this.following) {
+      // Fixed arc distance per second lets the viewer compare readings at a
+      // steady pace. The field is a snapshot, so this is not a time forecast.
+      const path = this.path.downstream;
+      const end = path.length - 1;
+      // Give short paths into a calm center at least three seconds on screen.
+      this.progress = Math.min(end, this.progress + dt * Math.min(24, end / 3));
+      const i = Math.min(end - 1, Math.floor(this.progress)), t = this.progress - i;
+      view.lon = shortest(path[i][0] + shortest(path[i + 1][0] - path[i][0]) * t);
+      view.lat = THREE.MathUtils.lerp(path[i][1], path[i + 1][1], t);
+      Object.assign(target, view);
+      const point = this.center();
+      this.moveMarker(point);
+      if (this.progress >= end) this.setSelection(point);
+      this.onTravel(point);
+      return true;
+    }
     if (velocity.lon || velocity.lat) {
       target.lon += velocity.lon * dt;
       target.lat = clamp(target.lat + velocity.lat * dt, -MAX_VIEW_LAT, MAX_VIEW_LAT);
@@ -227,10 +195,18 @@ export class WindGlobe {
 
   clearData() {
     this.trails.clear();
+    this.setSelection(null);
+    this.trails.material.uniforms.uOpacity.value = 0;
     this.dirty = true;
   }
 
   setSelection(point) {
+    this.following = false;
+    this.path.setPoint(this.trails.grid, point);
+    this.moveMarker(point);
+  }
+
+  moveMarker(point) {
     this.marker.visible = Boolean(point);
     if (point) {
       const normal = geoToVector(...point);
@@ -245,17 +221,52 @@ export class WindGlobe {
     return Math.abs(shortest(view.lon - home.lon)) < .5 && Math.abs(view.lat - home.lat) < .5 && Math.abs(view.scale - home.scale) < .01;
   }
 
+  visit([lon, lat], scale) {
+    this.velocity = {lon: 0, lat: 0};
+    const distance = Math.hypot(shortest(lon - this.view.lon), lat - this.view.lat);
+    this.target = {lon, lat, scale};
+    this.flight = {
+      ...this.view, elapsed: 0, duration: this.reducedMotion ? .001 : .85 + Math.min(distance / 180, 1) * .85,
+      lift: Math.min(distance / 160, 1) * (Math.min(this.view.scale, scale) - .8),
+    };
+  }
+
   resetView() {
+    this.flight = null;
     this.velocity = {lon: 0, lat: 0};
     Object.assign(this.target, this.home);
   }
 
+  get canFollow() {
+    return this.path.downstream.length >= 12;
+  }
+
+  follow() {
+    this.following = true;
+    this.progress = 0;
+    this.visit(this.path.downstream[0], Math.max(2.2, this.view.scale));
+  }
+
+  stopFlight() {
+    if (this.following) {
+      const point = this.flight ? this.path.downstream[0] : this.center();
+      this.setSelection(point);
+      this.onTravel(point);
+    }
+    if (this.flight) {
+      this.flight = null;
+      Object.assign(this.target, this.view);
+    }
+  }
+
   zoomBy(factor) {
+    this.stopFlight();
     this.target.scale = clamp(this.target.scale * factor, ...ZOOM);
   }
 
   /** Turn the view, in degrees of longitude and latitude. */
   turnBy(lon, lat) {
+    this.stopFlight();
     this.velocity = {lon: 0, lat: 0};
     this.target.lon = shortest(this.target.lon + lon);
     this.target.lat = clamp(this.target.lat + lat, -MAX_VIEW_LAT, MAX_VIEW_LAT);
@@ -306,6 +317,7 @@ export class WindGlobe {
     };
     canvas.addEventListener('pointerdown', event => {
       if (event.button) return;
+      this.stopFlight();
       canvas.setPointerCapture(event.pointerId);
       pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
       this.velocity = {lon: 0, lat: 0};

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Wind</title>
 <meta name="description" content="The latest global wind forecast on a globe you can turn, near the surface and in the jet stream.">
-<meta name="theme-color" content="#070b10">
+<meta name="theme-color" content="#050b15">
 <link rel="icon" href="/assets/img/favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -23,48 +23,100 @@
   </div>
 
   <header class="masthead">
-    <h1>Wind</h1>
-    <p id="dek" class="dek">Near the surface, 10 meters up</p>
-    <p class="dateline"><span id="time">Loading the latest forecast…</span> <span id="state" class="state" hidden>Saved copy</span></p>
-    <div class="key">
-      <p class="key-title">Wind speed in <button id="units" class="key-unit" type="button">km/h</button></p>
-      <div id="legend-bar" class="key-bar" aria-hidden="true"></div>
-      <div id="legend-ticks" class="key-ticks" aria-hidden="true"></div>
-    </div>
-    <p id="notice" class="notice" role="status" hidden><span id="notice-text"></span> <button id="retry" type="button">Try again</button></p>
+    <h1>Wind
+      <svg class="gust" viewBox="0 0 88 44" aria-hidden="true">
+        <path d="M1 19C40 29 38 0 84 2M2 23C40 33 43 4 87 6M4 27C43 37 45 9 85 10M9 31C47 41 49 15 80 15M15 36C47 43 52 22 72 21M26 41C42 42 53 32 63 30"/>
+      </svg>
+    </h1>
+    <p class="dek">Global wind forecast</p>
+    <p class="dateline"><span id="time">Loading forecast…</span></p>
+    <p id="notice" class="notice" role="status" hidden><span id="notice-text"></span> <button id="retry" type="button">Retry</button></p>
   </header>
+
+  <div class="utilities">
+    <button id="about" class="tool" type="button" aria-label="About this map" title="About this map">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.1"/></svg>
+    </button>
+    <button id="fullscreen" class="tool" type="button" aria-label="Full screen" title="Full screen" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
+        <path class="collapse" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/>
+      </svg>
+    </button>
+  </div>
+
+  <nav class="explore" aria-label="Wind highlights" hidden>
+    <h2>Explore</h2>
+    <button id="browse" type="button" aria-expanded="false" aria-controls="highlights">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>Explore
+    </button>
+    <div id="highlights"></div>
+  </nav>
 
   <div id="storms" class="storms" role="list" aria-label="Named storms"></div>
 
   <section id="reading" class="reading" aria-label="Wind at the chosen place" hidden>
+    <button id="clear" type="button" aria-label="Clear reading"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
     <p class="reading-speed">
       <strong id="reading-speed">0</strong> <span id="reading-unit">km/h</span>
       <svg id="reading-arrow" class="reading-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V2.5M3.5 7 8 2.5 12.5 7"/></svg>
     </p>
     <p id="reading-from" class="reading-from">Calm</p>
     <p id="reading-place" class="reading-place"></p>
+    <button id="follow" type="button" hidden>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13 8z"/><rect x="3" y="3" width="10" height="10" rx="1"/></svg>
+      <span>Follow wind</span>
+    </button>
   </section>
 
-  <nav class="toolbar" aria-label="Globe controls">
-    <button id="pause" class="tool" type="button" aria-label="Pause" aria-pressed="false">
-      <svg class="icon-pause" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5v10M13 5v10"/></svg>
-      <svg class="icon-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.8v10.4l8.4-5.2z"/></svg>
-    </button>
-    <div class="levels" role="group" aria-label="Height above the ground">
-      <button type="button" data-level="surface" aria-pressed="true">Surface</button>
-      <button type="button" data-level="jet" aria-pressed="false">Jet stream</button>
+  <nav class="zoom" aria-label="Globe controls">
+    <div class="stepper">
+      <button id="zoom-in" class="tool" type="button" aria-label="Zoom in" title="Zoom in">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-7 7V5"/></svg>
+      </button>
+      <button id="zoom-out" class="tool" type="button" aria-label="Zoom out" title="Zoom out">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+      </button>
     </div>
-    <button id="reset" class="tool" type="button" aria-label="Return to the starting view">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.6 10a6.4 6.4 0 1 0 1.9-4.6L3.6 7.3"/><path d="M3.6 3.4v3.9h3.9"/></svg>
-    </button>
-    <button id="about" class="tool" type="button" aria-label="About this map">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 9v5M10 6.2v.1"/></svg>
+    <button id="reset" class="tool" type="button" aria-label="Return to the starting view" title="Reset view">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 1.7 6M4 5.5V11h5.5"/></svg>
     </button>
   </nav>
 
-  <p class="credit">Source: National Weather Service, via earth.nullschool.net</p>
+  <section class="key" aria-label="Map legend">
+    <div class="key-title">Wind speed
+      <button id="units" type="button" title="Change units"><span id="unit-label">km/h</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h12l-3-3M14 11H2l3 3"/></svg>
+      </button>
+    </div>
+    <div id="legend-bar" class="key-bar" aria-hidden="true"></div>
+    <div id="legend-ticks" class="key-ticks" aria-hidden="true"></div>
+  </section>
+
+  <nav class="toolbar" aria-label="Wind controls">
+    <button id="pause" class="tool" type="button" aria-label="Pause">
+      <svg class="icon-pause" viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="3.5" width="3.7" height="13" rx="1.1"/><rect x="11.8" y="3.5" width="3.7" height="13" rx="1.1"/></svg>
+      <svg class="icon-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 4a1 1 0 0 1 1.5-.9l9.5 6a1 1 0 0 1 0 1.8l-9.5 6a1 1 0 0 1-1.5-.9z"/></svg>
+    </button>
+    <div class="levels" role="group" aria-label="Height above the ground">
+      <button type="button" data-level="surface" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 13 6.5-9 9.8 14H1.5M13 10l3.5-4.5 6 12.5H18M5 10l3.5 1 2-2"/></svg>
+        <span>Surface <small>10 m</small></span>
+      </button>
+      <button type="button" data-level="jet" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9h9a3 3 0 1 0-3-3M1 13h18a3 3 0 1 0-2.5-4.7M4 17h9a2.5 2.5 0 1 1-2.5 2.5"/></svg>
+        <span>Jet stream <small>~10 km</small></span>
+      </button>
+    </div>
+  </nav>
+
+  <p class="hint">
+    <svg viewBox="0 0 20 24" aria-hidden="true"><rect x="3" y="2" width="14" height="20" rx="7"/><path d="M10 6v4"/></svg>
+    Drag to rotate <span>·</span> Click to trace
+  </p>
+  <p class="touch-hint">Drag to rotate · Tap to trace</p>
   <section id="error" class="error" role="alert" hidden><p id="error-text">The forecast is unavailable.</p><button id="reload" type="button">Try again</button></section>
-  <p id="globe-help" class="visually-hidden">Drag or use the arrow keys to turn the globe, scroll or press plus and minus to zoom, and click or press Enter for a reading.</p>
+  <p id="globe-help" class="visually-hidden">Drag or use the arrow keys to turn the globe, scroll or press plus and minus to zoom, and click or press Enter to trace the wind and take a reading.</p>
   <p id="status" class="visually-hidden" aria-live="polite" aria-atomic="true"></p>
 </main>
 
@@ -72,21 +124,23 @@
   <button id="close-about" class="close" type="button" aria-label="Close">
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
   </button>
-  <h2 id="about-title">About this map</h2>
+  <h2 id="about-title">About Wind</h2>
+  <p>Pick a point to trace a current in both directions. The bright line follows the wind at one instant. The moving lights show which way it blows. Choose Follow wind to travel down the line and sample the wind along it, at a steady viewing pace. Air may take a different path as the weather changes.</p>
+  <p>Explore takes you to named storms and pockets of fast wind in the selected layer. A storm’s peak comes from its advisory. Other speeds come from the forecast.</p>
   <p>Each line traces the wind’s path, sped up thousands of times so the motion is visible. The fastest winds are sped up least, so storms stay legible. Color shows wind speed.</p>
   <p>The winds come from the Global Forecast System, the National Weather Service’s worldwide weather model, on a one‑degree grid (about 110 kilometers) prepared by earth.nullschool.net.</p>
-  <p>It is a forecast that shows broad patterns, not a measurement, so local winds can differ.</p>
+  <p>Surface winds are modeled 10 meters above the ground. The jet stream layer shows winds at 250 hPa, roughly 10 kilometers up. Local winds can differ.</p>
   <p>Named storms and their peak sustained winds come from the National Hurricane Center and Joint Typhoon Warning Center advisories issued when this forecast was made. The model’s coarse grid smooths a storm’s core, so a reading there shows less.</p>
   <dl class="times">
     <div><dt>Forecast for</dt><dd id="valid-time">—</dd></div>
     <div><dt>Forecast made</dt><dd id="model-run">—</dd></div>
     <div><dt>Updated</dt><dd id="checked">—</dd></div>
   </dl>
-  <p class="how">Drag to turn the globe, scroll or pinch to zoom, and click for a reading. On a keyboard, the arrow keys turn it, plus and minus zoom, Enter reads the center and Space pauses.</p>
+  <p class="how">Drag to turn the globe, scroll or pinch to zoom, and click for a reading. Use the wind speed unit to switch between km/h, m/s and knots. On a keyboard, the arrow keys turn it, plus and minus zoom, Enter reads the center and Space pauses, 0 resets the view and Escape clears the reading.</p>
   <p class="links">
     <a href="https://www.emc.ncep.noaa.gov/emc/pages/numerical_forecast_systems/gfs.php" target="_blank" rel="noopener noreferrer">Global Forecast System</a>
     <a href="https://earth.nullschool.net/about.html" target="_blank" rel="noopener noreferrer">earth.nullschool.net</a>
-    <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
+    <a href="https://www.naturalearthdata.com/downloads/50m-raster-data/50m-shaded-relief/" target="_blank" rel="noopener noreferrer">Natural Earth</a>
   </p>
 </dialog>
 </body>

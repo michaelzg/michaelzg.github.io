@@ -2,16 +2,21 @@
 
 The latest global wind forecast on a globe you can turn, near the surface and in the jet stream, with named storms labeled. Live at [michaelzg.com/projects/wind/](https://michaelzg.com/projects/wind/).
 
-Drag to turn the globe, scroll or pinch to zoom, and click for a reading. The arrow keys turn it, plus and minus zoom, `0` returns to the starting view, Enter reads the center, Space pauses and Escape clears a reading. With reduced motion the wind starts paused.
+Drag to turn the globe, scroll or pinch to zoom, and click for a reading. Pick **Follow wind** to travel down the highlighted streamline. It samples a single forecast at a steady viewing pace. The air can take a different path as the weather changes. Pause freezes both the wind and the ride. Dragging, picking another point or changing layers ends the ride.
+
+**Explore** visits up to two named storms and fills the remaining places with fast winds from distinct regions of the active forecast. Each miniature uses that same velocity field. A storm opens on its advisory peak. Click nearby for a model reading. Click the unit beside **Wind speed** to cycle through km/h, m/s and knots.
+
+The arrow keys turn it, plus and minus zoom, `0` returns to the starting view, Enter reads the center, Space pauses and Escape clears a reading. With reduced motion the wind starts paused.
 
 ## How it works
 
 - **`wind-trails.js`** draws the wind. Each frame the CPU moves one head per trail through the grid. The vertex shader then traces each tail back along the same steady field and draws it as a tapered ribbon. Trails keep no history, so they are smooth at any frame rate, sharp at any zoom and complete from the first frame. Motion eases off as wind strengthens, and a tail fades once it has curled about 115°, so a storm reads as a pinwheel.
 - **`globe-renderer.js`** holds the scene, the camera control, picking and the frame loop. The camera lets the surface follow the pointer, flicks coast, and zoom and reset glide. The trail count follows the globe's on-screen radius and thins itself if frames run long. Color management is off, so every color is a display value, as in CSS.
 - **`app.js`** handles the title, the key, the toolbar, readings and storm labels. Each unit has a round color scale that the trail colors follow, so the key always reads exactly. Readings use bilinear interpolation of the same grid.
+- **`atmosphere.js`** draws the sky, map, graticule and atmospheric rim. The tint beneath the trails shares the wind and color textures with the ribbons.
+- **`streamline.js`** integrates the wind direction in both directions from the chosen point, up to 4,200 km each way. It stops at calm air, a tight turn, an approaching loop or the polar cutoff. **`wind-path.js`** draws the line and moving lights.
+- **`highlights.js`** finds distinct local speed peaks. It uses country boundaries over land and broad sectors to approximate ocean names. **`miniature.js`** traces previews in a local tangent plane.
 - **`wind-data.js`** loads fields and storms. **`globe-geometry.js`** draws lines on the sphere.
-
-Measured against the original `~/d3/wind` at 1440 × 900 on an Apple M4, this draws 3.3 times as many trails, covers 1.8 times as many pixels, and updates the picture 60 times a second instead of 30.
 
 ## Data
 
@@ -27,6 +32,8 @@ python3 projects/wind/_source/server.py
 
 Then open <http://127.0.0.1:8766/projects/wind/>. The server serves the repository and answers `api/<name>.json` with live data, cached for 30 minutes.
 
+To test the streamline math with synthetic fields and the two saved forecasts, run `node --test projects/wind/_source/streamline.test.mjs` from the repository root with Node 22.18+.
+
 ## Vendored
 
-`lib/`: three.js r180 (MIT, see `LICENSE.three`), D3 7.9.0 and topojson-client 3.1.0 (ISC). `data/`: Natural Earth 1:110m land and countries, via world-atlas.
+`lib/`: three.js r180 (MIT, see `LICENSE.three`), D3 7.9.0 and topojson-client 3.1.0 (ISC). `data/`: Natural Earth 1:110m land and countries, via world-atlas. The shaded relief texture is [Natural Earth 1:50m Shaded Relief](https://www.naturalearthdata.com/downloads/50m-raster-data/50m-shaded-relief/), converted from SR_50M.tif with `cwebp -q 85 -resize 4096 2048 SR_50M.tif -o data/relief.webp`.

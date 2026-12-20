@@ -84,7 +84,7 @@ const vertexShader = points => /* glsl */ `
     // Faster winds draw heavier strokes; each tapers from head to tail.
     // Strokes thinner than a pixel fade instead.
     float speed = clamp(length(wind) / uMaxSpeed, 0., 1.);
-    float width = uWidth * mix(.7, 1.35, speed) * mix(1., .38, along);
+    float width = uWidth * mix(.78, 1.36, speed) * mix(1., .35, along);
     float coverage = min(width, 1.);
     vHalfWidth = max(width, 1.) * .5;
     vEdge = aPoint.y * (vHalfWidth + 1.);
@@ -97,7 +97,7 @@ const vertexShader = points => /* glsl */ `
     // Fade toward the edge, where the turning surface would stack trails into a bright rim.
     float facing = smoothstep(horizon, horizon + .5, dot(surface, eye));
     // Calm air keeps only a faint mark, so slow eddies don't read as noise.
-    vAlpha = uOpacity * pow(1. - along, .7) * lifetime * facing * coverage * mix(.28, 1., smoothstep(0., .3, speed))
+    vAlpha = uOpacity * pow(1. - along, .62) * lifetime * facing * coverage * mix(.38, 1., smoothstep(0., .27, speed))
       * (1. - smoothstep(${MAX_CURL * .55}, ${MAX_CURL}., curl));
   }
 `;
@@ -169,7 +169,7 @@ export class WindTrails {
         uWind: {value: null}, uPalette: {value: paletteTexture(palette)},
         uGrid: {value: new THREE.Vector4()}, uGridSize: {value: new THREE.Vector2()},
         uMaxSpeed: {value: 1}, uSpeedScale: {value: 0}, uEase: {value: 10}, uTrail: {value: 1},
-        uWidth: {value: 1}, uOpacity: {value: 1}, uViewport: {value: new THREE.Vector2(1, 1)},
+        uWidth: {value: 1}, uOpacity: {value: 0}, uViewport: {value: new THREE.Vector2(1, 1)},
       },
     });
     this.mesh = new THREE.Mesh(geometry, this.material);
