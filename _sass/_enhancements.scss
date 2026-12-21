@@ -1034,8 +1034,8 @@ html.dark .global-theme-toggle {
     aspect-ratio: 16 / 9;
   }
 
-  // Count only the tiles that share rows when checking for a lone last tile.
-  .project-card:last-child:nth-child(odd of :not(.project-card--wide, .project-card--full)) {
+  // Three tiles take their own rows, so an even total leaves one tile unpaired.
+  .project-card:last-child:nth-child(even) {
     grid-column: span 2;
 
     .project-card__link {
