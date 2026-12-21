@@ -1,6 +1,15 @@
-# Projects page tiles, in grid order. `size: wide` makes a tile two columns
-# wide; `size: half` splits a row between two tiles, for a pair that closes the
-# grid. On phones a lone last tile takes its row.
+# Projects page tiles, in grid order. A full tile gets its own row, a wide
+# tile takes two columns, and two half tiles share a row. On phones a lone
+# last tile takes its row.
+
+- slug: catastrophe
+  title: CATastrophe
+  size: full
+  accent: "#FFBE32"
+  launch_url: https://catastrophe.michaelzg.com/
+  action: Play game
+  preview_image: /assets/img/projects/catastrophe.webp
+  preview_position: 50% 46%
 
 - slug: pandamonium
   title: Pandamonium
