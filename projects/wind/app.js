@@ -1,6 +1,7 @@
 import {loadWind, loadStorms, sampleWind, REFRESH_INTERVAL} from './wind-data.js';
 import {highlights, makeHighlight} from './highlights.js';
 import {WindGlobe, PALETTE} from './globe-renderer.js';
+import {MapLabels} from './labels.js';
 
 const $ = id => document.getElementById(id);
 const d3 = window.d3;
@@ -23,8 +24,6 @@ const UNITS = [
 ];
 const COMPASS = ['north', 'north-northeast', 'northeast', 'east-northeast', 'east', 'east-southeast', 'southeast',
   'south-southeast', 'south', 'south-southwest', 'southwest', 'west-southwest', 'west', 'west-northwest', 'northwest', 'north-northwest'];
-const shortTime = new Intl.DateTimeFormat('en-US',
-  {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short'});
 const CLOCK = new Intl.DateTimeFormat('en-US',
   {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'longGeneric'});
 
@@ -53,7 +52,8 @@ function vortexCenter(grid, lon, lat) {
   return center;
 }
 
-const state = {level: 'surface', unit: 0, grid: null, selected: null, storms: [], request: 0,
+const state = {level: 'surface', unit: 0, grid: null, selected: null, place: null, storms: [], request: 0,
+  obstacles: [], stormBoxes: [], cardBoxes: [],
   paused: matchMedia('(prefers-reduced-motion: reduce)').matches};
 const unit = () => UNITS[state.unit];
 const keyTop = () => LEVELS[state.level].key[unit().label][0] / unit().factor;
@@ -61,7 +61,7 @@ const reading = $('reading'), stormLayer = $('storms'), dialog = $('about-dialog
 const explore = document.querySelector('.explore'), browse = $('browse');
 const dateline = document.querySelector('.dateline');
 const announce = text => { $('status').textContent = text; };
-let globe, controller;
+let globe, labels, controller;
 
 function setOpen(open) {
   explore.classList.toggle('open', open);
@@ -82,68 +82,110 @@ function showHighlights(places) {
   $('highlights').replaceChildren(...places.map(place =>
     makeHighlight(place, state.grid, PALETTE, keyTop(), unit(), visit)));
   markHighlight();
+  placeRail();
+  updateObstacles();
 }
 
-function visit({at, storm, title}) {
+// In wide views Explore is a list between the title and the key, centered where
+// there is room and tightened where there is not. Narrower views use a menu.
+function placeRail() {
+  explore.classList.remove('tight');
+  explore.style.top = state.rail = '';
+  if (explore.hidden || getComputedStyle(browse).display !== 'none') return;
+  const top = document.querySelector('.masthead').getBoundingClientRect().bottom + 28;
+  const bottom = document.querySelector('.key').getBoundingClientRect().top - 24;
+  if (explore.offsetHeight > bottom - top) explore.classList.add('tight');
+  const height = explore.offsetHeight;
+  explore.style.top = `${Math.round(Math.max(top, Math.min(innerHeight * .49 - height / 2, bottom - height)))}px`;
+  state.rail = explore.getBoundingClientRect();
+}
+
+// Map names keep a margin from the title, the controls and the key. On a phone the
+// title spans the top of the screen.
+function updateObstacles() {
+  const narrow = globe.layout.width < 650, margin = 12;
+  state.obstacles = [...document.querySelectorAll('.masthead, .explore, .utilities, .zoom, .key, .toolbar, .hint, .touch-hint')]
+    .map(element => [element, element.getBoundingClientRect()]).filter(([, box]) => box.width)
+    .map(([element, {left, top, right, bottom}]) => ({left: left - margin, top: top - margin, bottom: bottom + margin,
+      right: narrow && element.matches('.masthead') ? innerWidth : right + margin}));
+  labels?.invalidate();
+}
+
+function visit(place) {
   setOpen(false);
-  // At a storm's eye the grid can be calm. Keep the advisory alone until
-  // the viewer asks for a point reading.
-  select(storm ? null : at);
-  if (storm) {
-    markHighlight(at);
-    announce(`${title} near ${coordinates(at)}.`);
+  select(place.at, place);
+  const scale = place.storm ? 2.8 : 1.85;
+  let [lon, lat] = place.at;
+  // On phones the card rests low, so aim the view to show the place above it.
+  if (globe.layout.width < 650) {
+    const aim = (explore.getBoundingClientRect().bottom + state.toolbarTop - 10 - reading.offsetHeight) / 2;
+    lat = clamp(lat - (state.globeY - aim) / globe.pixelsPerRadian(scale) / RAD, -86, 86);
   }
-  globe.visit(at, storm ? 2.8 : 1.85);
+  globe.visit([lon, lat], scale);
   $('stage').focus({preventScroll: true});
 }
 
-function select(point) {
+/** Choose a point for a reading, with the Explore place it belongs to, if any. */
+function select(point, place = null) {
   globe.stopFlight();
   state.selected = point && state.grid ? point : null;
+  state.place = state.selected && place;
   globe.setSelection(state.selected);
   markHighlight();
   updateReading();
   announceReading();
+  labels?.invalidate();
 }
 
 function announceReading() {
   if (!state.selected || reading.hidden) return;
-  const direction = $('reading-from').textContent.toLowerCase();
-  announce(`${$('reading-speed').textContent} ${unit().name}, ${direction}, at ${$('reading-place').textContent}.`);
+  const {title, note, storm} = state.place || {};
+  const direction = storm ? 'peak sustained wind' : $('reading-from').textContent.toLowerCase();
+  announce(`${title ? title + '. ' : ''}${$('reading-speed').textContent} ${unit().name}, ${direction}, at ${$('reading-place').textContent}. ${note ?? ''}`);
 }
 
 function updateReading() {
   const wind = state.selected && state.grid && sampleWind(state.grid, ...state.selected);
   reading.hidden = !wind;
   if (!wind) return;
-  const {label, factor, digits} = unit(), calm = wind.speed < .3;
+  const {label, factor, digits} = unit(), place = state.place, calm = wind.speed < .3;
   // Meteorological direction: where the wind comes from, clockwise from north.
+  // At a storm's eye the grid can be calm, so a storm shows its advisory peak.
   const bearing = (Math.atan2(-wind.u, -wind.v) / RAD + 360) % 360;
-  $('reading-speed').textContent = (wind.speed * factor).toFixed(digits);
-  $('reading-unit').textContent = label;
-  $('reading-from').textContent = calm ? 'Calm' : `From the ${COMPASS[Math.round(bearing / 22.5) % 16]}`;
+  $('reading-speed').textContent = ((place?.storm ? place.speed : wind.speed) * factor).toFixed(digits);
+  $('reading-unit').textContent = place?.storm ? `${label} peak` : label;
+  $('reading-from').textContent = place?.storm ? 'Sustained, from the latest advisory'
+    : calm ? 'Calm' : `From the ${COMPASS[Math.round(bearing / 22.5) % 16]}`;
   $('reading-place').textContent = coordinates(state.selected);
-  reading.dataset.bearing = calm ? '' : bearing;
-  const follow = $('follow');
-  follow.hidden = !globe.following && !globe.canFollow;
-  if (follow.classList.contains('active') !== globe.following) {
-    follow.classList.toggle('active', globe.following);
-    follow.querySelector('span').textContent = globe.following ? 'Stop following' : 'Follow wind';
+  reading.dataset.bearing = calm || place?.storm ? '' : bearing;
+  $('reading-title').textContent = place?.title ?? '';
+  $('reading-note').textContent = place?.note ?? '';
+  const source = $('reading-source');
+  source.hidden = !place;
+  if (place) {
+    source.href = place.source[1];
+    source.textContent = `More from ${place.source[0]}`;
   }
-  if (!globe.following) placeReading();
+  placeReading();
 }
 
-// The reading sits beside its marker, or above or below it where the sides are
-// too narrow, and follows it as the globe turns.
+// The reading sits beside its marker, or above or below it, and follows it as the
+// globe turns. On phones it rests above the toolbar, clear of the globe's center.
 function placeReading() {
+  state.cardBoxes = [];
   if (reading.hidden) return;
   const [lon, lat] = state.selected, {x, y, facing} = globe.project(lon, lat), {width, height} = globe.layout;
-  const w = reading.offsetWidth, h = reading.offsetHeight;
-  const left = width < 650 ? x - w / 2 : x + 16 + w <= width - 8 ? x + 16 : x - 16 - w;
+  const w = reading.offsetWidth, h = reading.offsetHeight, narrow = width < 650;
+  const left = narrow ? (width - w) / 2 : x + 16 + w <= width - 8 ? x + 16 : x - 16 - w;
   const below = y + 24 + h < height - (width <= 820 ? 155 : 85);
-  const top = below ? y + 24 : y - 24 - h;
-  reading.classList.toggle('is-behind', facing < .02 || x < 0 || x > width || y < 0 || y > height);
-  reading.style.transform = `translate(${Math.round(clamp(left, 8, width - w - 8))}px, ${Math.round(clamp(top, 8, height - h - 8))}px)`;
+  const top = narrow ? state.toolbarTop - 10 - h : below ? y + 24 : y - 24 - h;
+  const behind = facing < .02 || x < 0 || x > width || y < 0 || y > height;
+  const cardLeft = Math.round(clamp(left, 8, width - w - 8)), cardTop = Math.round(clamp(top, 8, height - h - 8));
+  reading.classList.toggle('is-behind', behind);
+  reading.style.transform = `translate(${cardLeft}px, ${cardTop}px)`;
+  // Map names keep clear of the card and the marker.
+  state.cardBoxes = behind ? [] : [{left: cardLeft, top: cardTop, right: cardLeft + w, bottom: cardTop + h},
+    {left: x - 14, top: y - 14, right: x + 14, bottom: y + 14}];
   const bearing = reading.dataset.bearing, arrow = $('reading-arrow');
   arrow.style.visibility = bearing ? 'visible' : 'hidden';
   if (bearing) arrow.style.transform = `rotate(${globe.screenAngle(lon, lat, (+bearing + 180) % 360)}deg)`;
@@ -167,16 +209,21 @@ function showStorms(storms) {
 // A name sits clear of its storm's bright core, about 3° out, on a leader from the eye.
 function placeStorms() {
   const narrow = globe.layout.width < 650;
+  state.stormBoxes = [];
   const leader = Math.round(clamp(globe.pixelsPerRadian() * 3 * RAD, 30, narrow ? 55 : 110));
   state.storms.forEach((storm, i) => {
     const item = stormLayer.children[i], {x, y, facing} = globe.project(...storm.at);
     item.style.setProperty('--leader', `${leader}px`);
     const left = !narrow && x + 6 + item.offsetWidth > globe.layout.width - 8;
     item.classList.toggle('is-left', left);
-    item.classList.toggle('is-behind', facing < .05 || x < 0 || x > globe.layout.width);
     const tx = narrow ? clamp(x - item.offsetWidth / 2, 6, globe.layout.width - item.offsetWidth - 6)
       : left ? x - 6 - item.offsetWidth : x + 6;
     const ty = narrow ? y - leader - item.offsetHeight - 8 : y - item.offsetHeight / 2;
+    // A label hides behind the globe, beside the Explore list, or where its storm's own card shows.
+    const rail = state.rail, overRail = rail && tx < rail.right + 8 && ty + item.offsetHeight > rail.top && ty < rail.bottom;
+    const hidden = facing < .05 || x < 0 || x > globe.layout.width || overRail || storm.at === state.place?.at;
+    item.classList.toggle('is-behind', hidden);
+    if (!hidden) state.stormBoxes.push({left: tx, top: ty, right: tx + item.offsetWidth, bottom: ty + item.offsetHeight});
     if (narrow) item.style.setProperty('--eye', (x - tx) + 'px');
     item.style.transform = `translate(${Math.round(tx)}px, ${Math.round(ty)}px)`;
   });
@@ -195,7 +242,7 @@ function updateKey() {
 }
 
 function updateLabels(grid) {
-  $('time').textContent = shortTime.format(new Date(grid.validTime));
+  $('time').textContent = when(grid.validTime);
   dateline.classList.toggle('current', !grid.stale);
   $('valid-time').textContent = when(grid.validTime);
   $('model-run').textContent = when(grid.runTime);
@@ -208,7 +255,7 @@ function updateLabels(grid) {
 }
 
 function clearLayer() {
-  state.grid = null;
+  state.grid = state.place = null;
   globe.stopFlight();
   globe.clearData();
   setOpen(false);
@@ -220,7 +267,7 @@ function clearLayer() {
 
 async function changeLayer(level, force = false) {
   const request = ++state.request;
-  const countries = globe.loadMap();
+  globe.loadMap().then(world => labels.setCountries(world));
   controller?.abort();
   controller = new AbortController();
   // Another layer's trails, reading and storms never sit under this layer's labels;
@@ -245,10 +292,9 @@ async function changeLayer(level, force = false) {
     else announce(`${LEVELS[level].dek}. Forecast for ${when(grid.validTime)}.`);
     // Named storms are surface features.
     const storms = level === 'surface' ? await loadStorms(grid, controller.signal) : [];
-    const world = await countries;
     if (request !== state.request) return;
     showStorms(storms.map(storm => ({...storm, at: vortexCenter(grid, storm.lon, storm.lat)})));
-    showHighlights(highlights(grid, state.storms, world));
+    showHighlights(highlights(grid, state.storms));
   } catch (error) {
     if (request !== state.request) return;
     clearLayer();
@@ -270,7 +316,11 @@ function layout() {
   const y = (top + bottom - 12) / 2;
   const radius = Math.max(55, Math.min((bottom - 12 - top) / 2, width * .474, rail ? (width - 356) / 2 : width));
   const x = rail ? Math.max(width / 2, radius + 262) : width / 2;
+  state.toolbarTop = document.querySelector('.toolbar').getBoundingClientRect().top;
+  state.globeY = y;
   globe.setLayout({x, y, radius, homeScale: 1});
+  placeRail();
+  updateObstacles();
 }
 
 function updatePause() {
@@ -282,7 +332,6 @@ function updatePause() {
 function togglePause() {
   state.paused = !state.paused;
   updatePause();
-  if (globe.following && state.paused) announceReading();
 }
 
 function reset() {
@@ -294,12 +343,11 @@ try {
   globe = new WindGlobe($('globe'), {
     reducedMotion: state.paused,
     onPick: select,
-    onTravel: point => {
-      state.selected = point;
-      updateReading();
-      if (!globe.following) announceReading();
+    onFrame: () => {
+      placeReading();
+      placeStorms();
+      labels?.update(globe, [...state.obstacles, ...state.stormBoxes, ...state.cardBoxes]);
     },
-    onFrame: () => { placeReading(); placeStorms(); },
   });
 } catch {
   $('time').textContent = 'Globe unavailable';
@@ -309,6 +357,8 @@ try {
 }
 
 if (globe) {
+  labels = new MapLabels($('map-labels'));
+  document.fonts.ready.then(() => labels.measure());
   updatePause();
   $('legend-bar').style.background = `linear-gradient(90deg, ${PALETTE.join(', ')})`;
   $('pause').addEventListener('click', togglePause);
@@ -320,14 +370,6 @@ if (globe) {
   $('reset').addEventListener('click', reset);
   $('zoom-in').addEventListener('click', () => globe.zoomBy(1.3));
   $('zoom-out').addEventListener('click', () => globe.zoomBy(1 / 1.3));
-  $('follow').addEventListener('click', () => {
-    if (globe.following) return globe.stopFlight();
-    if (state.paused) togglePause();
-    markHighlight(null);
-    globe.follow();
-    updateReading();
-    $('stage').focus({preventScroll: true});
-  });
   $('clear').addEventListener('click', () => {
     select(null);
     $('stage').focus();

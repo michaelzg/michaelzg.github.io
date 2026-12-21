@@ -44,7 +44,6 @@ export class WindPath extends THREE.Mesh {
 
   setPoint(grid, point) {
     const path = grid && point ? traceWind(grid, point) : [];
-    this.downstream = path.slice(path.indexOf(point));
     this.visible = path.length > 1;
     if (!this.visible) return;
     const positions = [], tangents = [], uv = [], index = [];

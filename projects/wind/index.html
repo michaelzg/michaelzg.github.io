@@ -9,7 +9,7 @@
 <link rel="icon" href="/assets/img/favicon.ico">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 <script src="lib/d3.min.js" defer></script>
 <script src="lib/topojson-client.min.js" defer></script>
@@ -21,6 +21,7 @@
   <div id="stage" class="stage" tabindex="0" role="group" aria-label="Globe" aria-describedby="globe-help">
     <canvas id="globe" role="img" aria-label="Globe with moving lines that follow the forecast wind"></canvas>
   </div>
+  <div id="map-labels" class="map-labels" aria-hidden="true"></div>
 
   <header class="masthead">
     <h1>Wind
@@ -57,16 +58,15 @@
 
   <section id="reading" class="reading" aria-label="Wind at the chosen place" hidden>
     <button id="clear" type="button" aria-label="Clear reading"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg></button>
+    <h2 id="reading-title" class="reading-title"></h2>
     <p class="reading-speed">
       <strong id="reading-speed">0</strong> <span id="reading-unit">km/h</span>
       <svg id="reading-arrow" class="reading-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14V2.5M3.5 7 8 2.5 12.5 7"/></svg>
     </p>
     <p id="reading-from" class="reading-from">Calm</p>
     <p id="reading-place" class="reading-place"></p>
-    <button id="follow" type="button" hidden>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11L13 8z"/><rect x="3" y="3" width="10" height="10" rx="1"/></svg>
-      <span>Follow wind</span>
-    </button>
+    <p id="reading-note" class="reading-note"></p>
+    <a id="reading-source" class="reading-source" target="_blank" rel="noopener noreferrer" hidden></a>
   </section>
 
   <nav class="zoom" aria-label="Globe controls">
@@ -125,18 +125,18 @@
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
   </button>
   <h2 id="about-title">About Wind</h2>
-  <p>Pick a point to trace a current in both directions. The bright line follows the wind at one instant. The moving lights show which way it blows. Choose Follow wind to travel down the line and sample the wind along it, at a steady viewing pace. Air may take a different path as the weather changes.</p>
-  <p>Explore takes you to named storms and pockets of fast wind in the selected layer. A storm’s peak comes from its advisory. Other speeds come from the forecast.</p>
+  <p>Pick a point to trace a current in both directions. The bright line follows the wind at one instant. The moving lights show which way it blows. Air may take a different path as the weather changes.</p>
+  <p>Explore lists named storms and well-known winds, such as the trade winds or the jet stream, whenever the current forecast shows them. Each has a short note and a link to an official source. A storm’s peak comes from its advisory. Other speeds come from the forecast.</p>
   <p>Each line traces the wind’s path, sped up thousands of times so the motion is visible. The fastest winds are sped up least, so storms stay legible. Color shows wind speed.</p>
   <p>The winds come from the Global Forecast System, the National Weather Service’s worldwide weather model, on a one‑degree grid (about 110 kilometers) prepared by earth.nullschool.net.</p>
-  <p>Surface winds are modeled 10 meters above the ground. The jet stream layer shows winds at 250 hPa, roughly 10 kilometers up. Local winds can differ.</p>
+  <p>Surface winds are modeled 10 meters above the ground. The jet stream layer shows winds where the air pressure is a quarter of that at sea level, roughly 10 kilometers up. Local winds can differ.</p>
   <p>Named storms and their peak sustained winds come from the National Hurricane Center and Joint Typhoon Warning Center advisories issued when this forecast was made. The model’s coarse grid smooths a storm’s core, so a reading there shows less.</p>
   <dl class="times">
     <div><dt>Forecast for</dt><dd id="valid-time">—</dd></div>
     <div><dt>Forecast made</dt><dd id="model-run">—</dd></div>
     <div><dt>Updated</dt><dd id="checked">—</dd></div>
   </dl>
-  <p class="how">Drag to turn the globe, scroll or pinch to zoom, and click for a reading. Use the wind speed unit to switch between km/h, m/s and knots. On a keyboard, the arrow keys turn it, plus and minus zoom, Enter reads the center and Space pauses, 0 resets the view and Escape clears the reading.</p>
+  <p class="how">Drag to turn the globe, scroll or pinch to zoom, and click for a reading. Zoomed in, the map names countries, seas and cities. Use the wind speed unit to switch between km/h, m/s and knots. On a keyboard, the arrow keys turn it, plus and minus zoom, Enter reads the center and Space pauses, 0 resets the view and Escape clears the reading.</p>
   <p class="links">
     <a href="https://www.emc.ncep.noaa.gov/emc/pages/numerical_forecast_systems/gfs.php" target="_blank" rel="noopener noreferrer">Global Forecast System</a>
     <a href="https://earth.nullschool.net/about.html" target="_blank" rel="noopener noreferrer">earth.nullschool.net</a>

@@ -22,8 +22,8 @@ const clamp = THREE.MathUtils.clamp;
 const shortest = degrees => ((degrees + 540) % 360) - 180;
 
 export class WindGlobe {
-  constructor(canvas, {onPick, onFrame, onTravel, reducedMotion}) {
-    Object.assign(this, {canvas, onPick, onFrame, onTravel, reducedMotion, paused: false, dirty: true,
+  constructor(canvas, {onPick, onFrame, reducedMotion}) {
+    Object.assign(this, {canvas, onPick, onFrame, reducedMotion, paused: false, dirty: true,
       home: {...HOME}, view: {...HOME}, target: {...HOME}, velocity: {lon: 0, lat: 0}, pointers: new Map(),
       layout: {width: 1, height: 1, radius: 0}});
     const coarse = matchMedia('(pointer: coarse)').matches;
@@ -108,8 +108,8 @@ export class WindGlobe {
   }
 
   /** CSS pixels the surface moves at the center of the view per radian of turn. */
-  pixelsPerRadian() {
-    return this.layout.height / (2 * Math.tan(FOV / 2 * RAD)) / (this.distance() - 1);
+  pixelsPerRadian(scale = this.view.scale) {
+    return this.layout.height / (2 * Math.tan(FOV / 2 * RAD)) / (this.distance(scale) - 1);
   }
 
   placeCamera() {
@@ -129,7 +129,7 @@ export class WindGlobe {
   /** Glide the view toward its target, and coast after a flick. Returns whether it moved. */
   ease(dt) {
     const {view, target, velocity} = this;
-    if (this.pointers.size || (this.following && this.paused)) return false;
+    if (this.pointers.size) return false;
     if (this.flight) {
       const flight = this.flight;
       const t = Math.min(1, (flight.elapsed += dt) / flight.duration);
@@ -139,23 +139,6 @@ export class WindGlobe {
       view.scale = THREE.MathUtils.lerp(flight.scale, target.scale, k)
         - flight.lift * Math.sin(k * Math.PI);
       if (t === 1) this.flight = null;
-      return true;
-    }
-    if (this.following) {
-      // Fixed arc distance per second lets the viewer compare readings at a
-      // steady pace. The field is a snapshot, so this is not a time forecast.
-      const path = this.path.downstream;
-      const end = path.length - 1;
-      // Give short paths into a calm center at least three seconds on screen.
-      this.progress = Math.min(end, this.progress + dt * Math.min(24, end / 3));
-      const i = Math.min(end - 1, Math.floor(this.progress)), t = this.progress - i;
-      view.lon = shortest(path[i][0] + shortest(path[i + 1][0] - path[i][0]) * t);
-      view.lat = THREE.MathUtils.lerp(path[i][1], path[i + 1][1], t);
-      Object.assign(target, view);
-      const point = this.center();
-      this.moveMarker(point);
-      if (this.progress >= end) this.setSelection(point);
-      this.onTravel(point);
       return true;
     }
     if (velocity.lon || velocity.lat) {
@@ -201,7 +184,6 @@ export class WindGlobe {
   }
 
   setSelection(point) {
-    this.following = false;
     this.path.setPoint(this.trails.grid, point);
     this.moveMarker(point);
   }
@@ -237,22 +219,7 @@ export class WindGlobe {
     Object.assign(this.target, this.home);
   }
 
-  get canFollow() {
-    return this.path.downstream.length >= 12;
-  }
-
-  follow() {
-    this.following = true;
-    this.progress = 0;
-    this.visit(this.path.downstream[0], Math.max(2.2, this.view.scale));
-  }
-
   stopFlight() {
-    if (this.following) {
-      const point = this.flight ? this.path.downstream[0] : this.center();
-      this.setSelection(point);
-      this.onTravel(point);
-    }
     if (this.flight) {
       this.flight = null;
       Object.assign(this.target, this.view);

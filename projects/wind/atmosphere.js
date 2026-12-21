@@ -107,15 +107,16 @@ export function addEarth(scene, renderer, coarse, field, invalidate) {
 
   const {d3, topojson} = window;
 
+  // Coasts and borders draw over the trails, so land stays legible under fast wind.
   function lines(mesh, color, opacity) {
     const outline = new THREE.LineSegments(sphereLines(mesh.coordinates, 1.001),
       new THREE.LineBasicMaterial({color, transparent: true, opacity, depthWrite: false}));
-    outline.renderOrder = 2;
+    outline.renderOrder = 3.5;
     scene.add(outline);
     invalidate();
   }
   function drawBorders(data) {
-    lines(topojson.mesh(data, data.objects.countries, (a, b) => a !== b), 0x89a5ba, .27);
+    lines(topojson.mesh(data, data.objects.countries, (a, b) => a !== b), 0xa9c2d4, .34);
   }
 
   function drawLand(data) {
@@ -126,7 +127,7 @@ export function addEarth(scene, renderer, coarse, field, invalidate) {
     paint.fill();
     paint.clip();
     texture.needsUpdate = true;
-    lines(topojson.mesh(data, data.objects.land), 0xa3cde3, .64);
+    lines(topojson.mesh(data, data.objects.land), 0xc4e6f5, .62);
     const relief = new Image();
     relief.onload = () => {
       paint.drawImage(relief, 0, 0, width, width / 2);
