@@ -147,16 +147,17 @@ button.active .off, button:not(.active) .on { display: none; }
 
 footer {
   position: absolute;
-  inset: auto 0 0;
+  right: clamp(12px, 2vw, 30px);
+  bottom: 0;
   height: 4.5%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: .2em;
+  gap: .25em;
+  white-space: nowrap;
   color: #273961;
-  font-size: clamp(16px, 2.4vh, 22px);
+  font-size: clamp(16px, 2.3vh, 21px);
   line-height: 1;
-  text-shadow: 0 1px #eaf6ff;
+  text-shadow: 0 1px #eaf6ff, 0 -1px #eaf6ff, -1px 0 #eaf6ff, 1px 0 #eaf6ff;
 }
 
 footer a {
@@ -170,6 +171,7 @@ footer a {
 footer a:hover, footer a:focus-visible { color: #40132d; }
 
 #still:not([hidden]) ~ footer {
+  padding-inline: .4em;
   background: #c5dfff;
 }
 
