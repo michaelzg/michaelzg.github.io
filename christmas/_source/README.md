@@ -21,6 +21,21 @@ Close and reopen to replay. Paused and reduced-motion modes skip to the final sc
 The browser displays the pixels, plays the optional chiptune and supplies
 accessible text and controls. Edit the message in `christmas/index.html`.
 
+## Property tests
+
+[Five properties](./property_tests.blood) use only Blood’s standard library.
+
+- Custom `std.Draw` viewports and `@derive(std.Draw)` animation cues test fresh vs. reused frames, message timing, and tree power.
+- Sampling a single pixel column tracks Starship’s contact with the button. Two sleigh laps check offscreen wrapping.
+- `std.Tape.vec` generates overlapping shapes to check clipping and draw order against a geometric model. A separate property checks blending and RGBA packing.
+
+```sh
+blood test -k property --seeds 256
+blood test -k "property clipped" --fuzz 1000
+```
+
+[Replay a failure](https://github.com/anomalyco/blood/blob/v0.0.20/docs/guide/testing.md) with the printed `--replay` command. Tape tests also shrink the failing input.
+
 ## Rebuild
 
 From this directory, use [Blood](https://blood-lang.org/) 0.0.20, Clang with

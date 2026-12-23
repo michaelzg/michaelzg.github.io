@@ -1,0 +1,215 @@
+namespace card
+
+// Draw the host's logical pixel dimensions. Generate independent axes to
+// include extreme aspect ratios as well as familiar phone and desktop sizes.
+@derive(Copy, Show)
+struct Viewport { w: i32, h: i32 }
+
+impl std.Draw for Viewport {
+    fn draw(mut t: std.Tape) -> Viewport {
+        Viewport { w: t.uint_span(224,560).to_i32(), h: t.uint_span(216,540).to_i32() }
+    }
+}
+
+@derive(Copy, std.Draw)
+enum Cue { Cover, Roof, Touchdown, Power, Greeting, Chimney, Message, Anywhere }
+
+fn Cue.time(cue: Cue, mut tape: std.Tape) -> i32 {
+    let at = match cue {
+        .Cover => return 0,
+        .Roof => ROOF,
+        .Touchdown => TOUCHDOWN,
+        .Power => POWER,
+        .Greeting => LETTER,
+        .Chimney => DIVE,
+        .Message => PUFF+120,
+        .Anywhere => return tape.uint_span(0,2400).to_i32(),
+    }
+    at + tape.int_span(-1,1).to_i32()
+}
+
+// Use the native seeded runner for whole frames. The smaller properties below
+// take the runner's tape directly so failures shrink and can be replayed.
+test "property frames repaint cleanly and forget the flight after landing" (seed: u64) {
+    let t = std.tape.fresh_biased(seed)
+    let v = t.draw<Viewport>()
+    let tick = t.uint_span(0,999999).to_i32()
+    let launch = t.uint_span(0,999999).to_i32()
+    let ms = t.draw<Cue>().time(mut t)
+    let n = (v.w*v.h).to_u64()
+    let clean = Vec.filled(n, 0u32)
+    let dirty = Vec.filled(n+2, 0x12345678u32)
+    let y = frame(mut clean[0..n], v.w,v.h,tick,ms,launch)
+    // Render an unrelated frame first, just as when closing and reopening.
+    frame(mut dirty[1..n+1], v.w,v.h,0,if ms==0 { 2400 } else { 0 },0)
+    let other = if ms==0 || ms>=ROOF { 999999-launch } else { launch }
+    let y2 = frame(mut dirty[1..n+1], v.w,v.h,tick,ms,other)
+    assert dirty[0] == 0x12345678
+    assert dirty[n+1] == 0x12345678
+    assert y2 == y
+    if ms<PUFF+120 { assert y == 0 }
+    else { assert y>0 && y<v.h/2 }
+    check_power(clean,v,ms)
+    for i in 0..n {
+        if clean[i] >> 24 != 255 || clean[i] != dirty[i+1] {
+            std.test.fail_msg("pixel ${i} at ${v}, tick ${tick}, ms ${ms}, launch ${launch}")
+        }
+    }
+}
+
+// Look for a cluster of lit star pixels. A falling snowflake can hide
+// the very center, but never all of the star's warm white core.
+fn check_power(pixels: Vec<u32>, v: Viewport, ms: i32) needs { std.test.Asserts } {
+    let extra = v.h-216
+    let horizon = 151+extra*3/5
+    let star = (horizon-55)*v.w + v.w*3/4+6
+    let bright = 0i32
+    for dy in -3i32..=3i32 {
+        for dx in -3i32..=3i32 {
+            let ink = pixels[(star+dy*v.w+dx).to_u64()]
+            if ink==rgba(0xfffeb4) || ink==rgba(0xfffdeb) || ink==rgba(0xfffffd) {
+                bright += 1
+            }
+        }
+    }
+    let lamp = (horizon+21+extra/4)*v.w + v.w/2+min(17,4+(v.w-224)/4)
+    let on = pixels[lamp.to_u64()]==rgba(0xffde56)
+    assert on == (ms>=POWER)
+    assert (bright>=10) == on
+}
+
+// The center column intersects the nose, top of the switch and a lamp.
+// Observe those three pixels instead of reproducing the easing equation.
+@derive(Copy)
+struct Contact { base: i32, button: i32, powered: bool }
+
+fn sample_landing(mut column: [u32], floor: i32, ms: i32) -> Contact needs { std.test.Asserts } {
+    let c = Canvas { pixels: column, w: 1, h: 464, t: 0 }
+    c.landing(0,floor,ms)
+    let nose = -1i32
+    let button = -1i32
+    for i in 0..floor {
+        let color = column[i.to_u64()]
+        if nose<0 && color==rgba(0x0c1329) { nose=i }
+        if button<0 && color==rgba(0x28112b) { button=i }
+    }
+    assert nose>=0 && button>=0
+    let lamp = column[(floor-4).to_u64()]
+    assert lamp==rgba(0xffde56) || lamp==rgba(0x171a39)
+    Contact { base: nose+66, button, powered: lamp==rgba(0xffde56) }
+}
+
+test "property Starship stays on the switch through the power transition" (seed: u64, mut t: std.Tape) {
+    let floor = t.int_span(176,451).to_i32()
+    let approach = t.int_span(200,TOUCHDOWN.to_i64()-1).to_i32()
+    let press = t.int_span(TOUCHDOWN.to_i64(),POWER.to_i64()-1).to_i32()
+    let settled = t.int_span(POWER.to_i64()+1,2400).to_i32()
+    let last = -1i32
+    for ms in [approach,TOUCHDOWN-1,TOUCHDOWN,press,POWER-1,POWER,settled] {
+        let column = [0u32; 464]
+        let p = sample_landing(mut column,floor,ms)
+        assert p.base >= last
+        assert p.base <= p.button
+        assert (p.base == p.button) == (ms >= TOUCHDOWN)
+        assert p.powered == (ms>=POWER)
+        assert (p.button == floor-13) == p.powered
+        if ms<=TOUCHDOWN { assert p.button == floor-20 }
+        last = p.base
+    }
+}
+
+test "property sleigh wraps offscreen and bobs above the cabin" (seed: u64, mut t: std.Tape) {
+    let v = t.draw<Viewport>()
+    let span = v.w+122
+    let tick = t.uint_span(0,(999999-span).to_u64()).to_i32()
+    let start = flight_x(v.w,tick)
+    let x = start
+    // Two pixels per tick. Walk two laps to force a wrap for odd widths too.
+    for i in 1..=span {
+        let next = flight_x(v.w,tick+i)
+        // The runner ends at x+21 and the lead reindeer’s nose starts at x-95.
+        assert next==x-2 || (x+21<0 && next-95>=v.w)
+        assert next>=-23 && next<=v.w+98
+        x = next
+    }
+    assert x == start
+    let horizon = 151+(v.h-216)*3/5
+    let y = flight_y(horizon,tick)
+    assert y>=32 && y<horizon-54
+    assert abs(flight_y(horizon,tick+1)-y)<=1
+}
+
+// Differential test: paint a whole sequence, then independently ask which
+// shape should cover each pixel. Small canvases make edge crossings common.
+@derive(Copy, std.Draw)
+enum Shape { Dot, Rect, Oval }
+
+@derive(Copy)
+struct Stamp { shape: Shape, x: i32, y: i32, a: i32, b: i32, rgb: u32 }
+
+impl std.Draw for Stamp {
+    fn draw(mut t: std.Tape) -> Stamp {
+        Stamp {
+            shape: t.draw<Shape>(),
+            x: t.int_span(-6,18).to_i32(), y: t.int_span(-6,14).to_i32(),
+            a: t.uint_span(1,10).to_i32(), b: t.uint_span(1,10).to_i32(),
+            rgb: t.draw<u32>() & 0xffffff,
+        }
+    }
+}
+
+fn Stamp.covers(s: Stamp, x: i32, y: i32) -> bool {
+    let dx = x-s.x
+    let dy = y-s.y
+    match s.shape {
+        .Dot => dx==0 && dy==0,
+        .Rect => dx>=0 && dx<s.a && dy>=0 && dy<s.b,
+        .Oval => dx*dx*s.b*s.b + dy*dy*s.a*s.a <= s.a*s.a*s.b*s.b,
+    }
+}
+
+fn paint_stamps(mut pixels: [u32], stamps: Vec<Stamp>) {
+    let c = Canvas { pixels, w: 13, h: 9, t: 0 }
+    for s in stamps {
+        match s.shape {
+            .Dot => c.dot(s.x,s.y,s.rgb),
+            .Rect => c.rect(s.x,s.y,s.a,s.b,s.rgb),
+            .Oval => c.oval(s.x,s.y,s.a,s.b,s.rgb),
+        }
+    }
+}
+
+test "property clipped shapes obey geometry and paint order" (seed: u64, mut t: std.Tape) {
+    let stamps = t.vec(8) { mut tape => tape.draw<Stamp>() }
+    let pixels = [0u32; 119]
+    paint_stamps(mut pixels[1..118],stamps)
+    assert pixels[0]==0 && pixels[118]==0
+    for y in 0..9i32 {
+        for x in 0..13i32 {
+            let expected = 0u32
+            for s in stamps {
+                if s.covers(x,y) { expected = rgba(s.rgb) }
+            }
+            let actual = pixels[(1+y*13+x).to_u64()]
+            assert actual == expected
+        }
+    }
+}
+
+// The renderer blends 24-bit colors but the browser reads RGBA bytes.
+// Swapping red and blue before a blend must commute with packing afterward.
+test "property blending preserves each channel through RGBA packing" (seed: u64, mut t: std.Tape) {
+    let a = t.draw<u32>() & 0xffffff
+    let b = t.draw<u32>() & 0xffffff
+    let d = t.uint_span(1,65535).to_i32()
+    let n = t.int_span(0,d.to_i64()).to_i32()
+    let color = mix(a,b,n,d)
+    assert mix(a,b,0,d)==a && mix(a,b,d,d)==b
+    assert mix(b,a,d-n,d)==color
+    let packed = rgba(color)
+    assert packed>>24 == 255
+    assert (packed & 255)==(color>>16)
+    assert (packed & 0xff00)==(color & 0xff00)
+    assert ((packed>>16) & 255)==(color & 255)
+    assert (packed & 0xffffff)==mix(rgba(a) & 0xffffff,rgba(b) & 0xffffff,n,d)
+}
