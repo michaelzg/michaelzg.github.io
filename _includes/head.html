@@ -22,7 +22,7 @@
     <link rel="canonical" href="{{ canonical_url }}">
 
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="{{ "/css/pixyll.css" | relative_url }}{% if page.style_version %}?v={{ page.style_version | url_encode }}{% endif %}" type="text/css">
+    <link rel="stylesheet" href="{{ "/css/pixyll.css" | relative_url }}?v={{ page.style_version | default: 'holiday-1' | url_encode }}" type="text/css">
     {% if page.extra_styles %}
       {% for style in page.extra_styles %}
     <link rel="stylesheet" href="{{ style | relative_url }}" type="text/css">

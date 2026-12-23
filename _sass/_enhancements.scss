@@ -235,7 +235,7 @@ pre, code {
 // ========================================
 
 .site-header {
-  padding: 1.5rem 0;
+  padding-block: 1.5rem;
 
   .measure {
     display: flex;
@@ -342,6 +342,19 @@ pre, code {
     opacity: 1;
     transform: translateY(-1px);
   }
+}
+
+.site-header nav .holiday-link {
+  color: #ac253d;
+
+  svg {
+    vertical-align: -0.2em;
+    margin-right: 0.25em;
+  }
+}
+
+html.dark .site-header nav .holiday-link {
+  color: #ff9398;
 }
 
 // ========================================
@@ -1085,11 +1098,39 @@ html.dark .global-theme-toggle {
   .site-header nav {
     gap: 1rem;
     justify-content: flex-start;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .site-header nav a {
+    margin-left: 0;
     font-size: 0.78rem;
+  }
+}
+
+@media screen and (max-width: 29em) {
+  .site-header {
+    padding-inline: 1rem;
+  }
+
+  .site-header .measure {
+    gap: 0.75rem;
+  }
+
+  .site-header nav {
+    gap: 0.8rem 0.5rem;
+  }
+
+  .site-header nav a {
+    font-size: 0.72rem;
+    letter-spacing: 0.03em;
+  }
+}
+
+@media screen and (max-width: 23.25em) {
+  .site-header nav {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    column-gap: 1rem;
   }
 }
 

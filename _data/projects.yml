@@ -20,20 +20,20 @@
   preview_image: /assets/img/projects/pandamonium.webp
   preview_position: 66% 62%
 
+- slug: christmas
+  title: Christmas
+  accent: "#FFCE56"
+  path: /christmas/
+  action: Open card
+  preview_image: /assets/img/projects/christmas.webp
+  preview_position: 61% 50%
+
 - slug: baconeggs
   title: Bacon and Eggs
   accent: "#E8702A"
   path: /projects/baconeggs/
   preview_image: /assets/img/projects/baconeggs.webp
   preview_position: 50% 55%
-
-- slug: strawberrymatcha
-  title: Strawberry Matcha
-  accent: "#EE8BA3"
-  launch_url: https://strawberrymatcha.michaelzg.com/
-  action: Watch film
-  preview_image: /assets/img/projects/strawberrymatcha.webp
-  preview_position: 48% 50%
 
 - slug: nightowl
   title: Night Owl
@@ -44,8 +44,18 @@
   preview_image: /assets/img/projects/nightowl.webp
   preview_position: 50% 4%
 
+- slug: strawberrymatcha
+  title: Strawberry Matcha
+  size: half
+  accent: "#EE8BA3"
+  launch_url: https://strawberrymatcha.michaelzg.com/
+  action: Watch film
+  preview_image: /assets/img/projects/strawberrymatcha.webp
+  preview_position: 48% 50%
+
 - slug: wind
   title: Wind
+  size: half
   accent: "#8FC4DE"
   path: /projects/wind/
   action: See the wind
@@ -54,6 +64,7 @@
 
 - slug: h3-atlas
   title: H3 Atlas Lab
+  size: half
   accent: "#D2691E"
   path: /projects/h3-atlas/
   action: Explore map
@@ -63,6 +74,7 @@
 
 - slug: life-in-weeks
   title: Life In Weeks
+  size: half
   accent: "#D9B98C"
   path: /life-in-weeks/
   action: See the weeks
