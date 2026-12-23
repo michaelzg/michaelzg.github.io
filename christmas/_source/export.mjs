@@ -25,7 +25,7 @@ const script = read('card.js').toString()
   .replace('card.wasm', data('card.wasm', 'application/wasm'));
 const html = read('index.html').toString()
   .replace(/  <link rel="preload".*\n/, '')
-  .replace('<link rel="stylesheet" href="card.css">', () => `<style>\n${styles}</style>`)
+  .replace(/<link rel="stylesheet" href="card\.css(?:\?v=\d+)?">/, () => `<style>\n${styles}</style>`)
   .replace('<script type="module" src="card.js"></script>', () => `<script type="module">\n${script}</script>`)
   .replace('src="winter.png"', `src="${data('winter.png', 'image/png')}"`)
   .replace('</html>', () => `<!--\n${read('OFL.txt')}-->\n</html>`);

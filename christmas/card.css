@@ -175,6 +175,13 @@ footer a:hover, footer a:focus-visible { color: #40132d; }
   background: #c5dfff;
 }
 
+@media (orientation: landscape) {
+  footer {
+    font-size: clamp(18px, 2.7vh, 25px);
+    color: #17264e;
+  }
+}
+
 @media (orientation: portrait) {
   #open { bottom: 7%; font-size: clamp(21px, min(7.4vw, 4.8vh), 48px); }
   footer { height: 5.5%; }
