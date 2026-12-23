@@ -1,0 +1,211 @@
+namespace card
+
+// The team crosses the moon from right to left. Keep its exact position
+// when the card opens, even if the click falls between animation frames.
+const ROOF: i32 = 610
+const LEAP: i32 = 840
+const DIVE: i32 = 1230
+const DROP: i32 = 1810
+const PUFF: i32 = 1980
+
+fn flight_x(width: i32, tick: i32) -> i32 {
+    let span = width+122
+    return width+98-(width/2+54+tick*2)%span
+}
+
+fn flight_y(horizon: i32, tick: i32) -> i32 {
+    return 65+(horizon-151)*2/5+abs(tick%32-16)/3
+}
+
+// A single sprite can sit behind the sleigh rail, jump, somersault,
+// then disappear behind the chimney rim. Rotate about the belt.
+fn Canvas.santa(mut c: Canvas, x: i32, y: i32, angle: i32, rim: i32, light: i32, kick: i32) {
+    let suit = r#".........rrrrr.....
+.......rrrrrrrrr...
+......rrRRrr..rrr..
+.....rrRRRrrr...ww.
+.....rrrrrrrrr..ww.
+....wwwwwwwwwww....
+....wppppppppww....
+....wp#pppp#pww....
+....wwppnnppwww....
+....wwwwwwwwwww....
+..rrrwww##wwwrrr...
+.rrRrrwwwwwwrRRrr..
+.rrRrrrwwwwrrRRrr..
+.wwrrrrrwwrrrrrww..
+.ggrrrrrrrrrrrrgg..
+.gg###yyyyy####gg..
+...###y###y####....
+...rrryyyyyrrrr....
+...rrrrrrrrrrrr....
+...wwwwwwwwwwww....
+.....rrr...rrr.....
+.....###...###.....
+...#####...#####...
+...#####...#####..."#
+    let cs = [16i32,15,11,6,0,-6,-11,-15,-16]
+    let sn = [0i32,6,11,15,16,15,11,6,0]
+    let co = cs[angle.to_u64()]
+    let si = sn[angle.to_u64()]
+    for v in -15i32..=15i32 {
+        if y+v>=rim { continue }
+        for u in -15i32..=15i32 {
+            let sx = (u*co+v*si+152)/16
+            let sy = (v*co-u*si+200)/16
+            if sx<0 || sx>=19 || sy<0 || sy>=24 { continue }
+            let b = suit.byte((20*sy+sx).to_u64())
+            if b=='.' { continue }
+            let ink: u32 = match b {
+                'r' => 0xeb203b, 'R' => 0xff6540, 'w' => 0xfff8e4,
+                'p' => 0xffbc74, 'n' => 0xed5633, 'y' => 0xffdd50,
+                'g' => 0x12ad73, _ => 0x171031
+            }
+            let dx = if sy>19 { (sy-19)*kick/3 } else { 0 }
+            let leg = if sx<9 { -1i32 } else { 1i32 }
+            c.dot(x+u+leg*dx, y+v, mix(0x090b24,ink,light,10))
+        }
+    }
+}
+
+// Antlers, legs, harness and the leading red nose read at a distance.
+fn Canvas.reindeer(mut c: Canvas, x: i32, y: i32, phase: i32, lead: bool, light: i32) {
+    let dark: u32 = 0x090b24
+    let coat = mix(dark,0x804032,light,10)
+    let horn = mix(dark,0xffcc7a,light,10)
+    for d in [-1i32,1i32] {
+        for j in 0..8i32 {
+            let step = abs(phase%10-5)-1
+            let v = y+2+j
+            let a = x+d*5+d*j*step/4
+            c.rect(a,v,2,2,coat)
+            c.rect(x+d*4+d*j*(2-step)/5-1,v-1,2,2,dark)
+        }
+    }
+    c.oval(x,y,9,4,coat)
+    c.rect(x+7,y-4,4,3,coat)
+    c.rect(x+10,y-6,3,3,coat)
+    for i in 0..7i32 { c.rect(x-8-i/2,y-2-i,5,4,coat) }
+    c.rect(x-13,y-11,7,6,coat)
+    c.rect(x-17,y-9,6,4,coat)
+    c.rect(x-7,y-12,4,3,coat)
+    for i in 0..8i32 {
+        c.rect(x-11+i/2,y-10-i,2,2,horn)
+        c.rect(x-10-i/2,y-10-i,2,2,horn)
+    }
+    c.rect(x-16,y-16,4,2,horn)
+    c.rect(x-16,y-19,2,4,horn)
+    c.rect(x-8,y-16,5,2,horn)
+    c.rect(x-4,y-19,2,4,horn)
+    c.rect(x-10,y-6,5,2,mix(dark,0xff3c35,light,10))
+    if light>6 { c.dot(x-11,y-9,dark); c.dot(x-10,y-4,0xffe276) }
+    if lead {
+        c.glow(x-17,y-7,5,0xff4550)
+        c.rect(x-18,y-8,3,3,0xff394b)
+        c.dot(x-18,y-8,0xffb463)
+    }
+}
+
+fn Canvas.sleigh(mut c: Canvas, x: i32, y: i32, light: i32, aboard: bool) {
+    let ink: u32 = 0x090b24
+    let trim = mix(ink,0xffd060,light,10)
+    let paint = mix(ink,0xb4143a,light,10)
+    // Reins with a little slack between the pairs of runners.
+    for j in 0..2i32 {
+        let a = x-41-j*36
+        let b = y-13-5*j+abs((c.t+j*3)%12-6)/2
+        for k in 0..36i32 {
+            c.dot(a-7+k,b-5+k/7+k*(36-k)/90,trim)
+        }
+        c.reindeer(a,b,c.t+j*4,j==1,light)
+    }
+    c.oval(x+10,y-14,9,10,mix(ink,0x7c3c30,light,10))
+    c.rect(x+8,y-26,7,4,paint)
+    c.rect(x+10,y-23,4,2,trim)
+    if aboard {
+        c.santa(x-5,y-19,0,y,light,0)
+        // The pompom and nose stand out in profile against the moon.
+        if light<5 {
+            c.rect(x-13,y-24,4,3,ink)
+            c.rect(x-12,y-20,5,2,ink)
+            c.rect(x+1,y-32,5,2,ink)
+            c.oval(x+5,y-29,2,2,ink)
+        }
+    }
+    c.rect(x-16,y-13,35,9,paint)
+    c.rect(x-19,y-16,6,9,paint)
+    c.rect(x+13,y-17,8,11,paint)
+    c.rect(x-21,y-17,8,3,trim)
+    c.rect(x-16,y-13,32,2,trim)
+    c.rect(x+14,y-18,9,3,trim)
+    for d in [-1i32,1i32] { c.rect(x+12*d,y-4,3,4,trim) }
+    c.rect(x-20,y-1,42,2,trim)
+    c.rect(x-23,y-3,5,3,trim)
+    c.rect(x-25,y-6,3,4,trim)
+    c.rect(x-24,y-7,4,2,trim)
+    if light>6 { c.spark(x+1,y-9,3,0xffdd78) }
+    for i in 0..26i32 {
+        let age = (c.t+i*7)%33
+        let a = x+22+age*3
+        let v = y-7+noise(i,11)+age/5
+        if i%6==0 { c.spark(a,v,1+age%3,0xffd373) }
+        else { c.dot(a,v,if i%2==0 { 0xffdb82 } else { 0xfff9ed }) }
+    }
+}
+
+fn Canvas.flurry(mut c: Canvas, x: i32, y: i32, time: i32) {
+    if time<0 || time>370 { return }
+    for i in 0..17i32 {
+        let age = time/15-i%4
+        if age<0 || age>20 { continue }
+        let a = x+(noise(i+52,25)-12)*(age+5)/13
+        let v = y-age*(20-age)/(5+i%7)
+        if i%5==0 { c.spark(a,v,2,0xffce65) }
+        else { c.oval(a,v,1+(20-age)/9,1+(20-age)/15,0xe0faff) }
+    }
+}
+
+fn Canvas.delivery(mut c: Canvas, cabin: i32, horizon: i32, ms: i32, launch: i32) {
+    let roof = horizon-49
+    let rim = horizon-54
+    let chimney = cabin+27
+    if ms==0 {
+        c.sleigh(flight_x(c.w,c.t), flight_y(horizon,c.t),0,true)
+        return
+    }
+    if ms<1350 {
+        let left = max(0,ROOF-ms)
+        let away = max(0,ms-LEAP)
+        let x = cabin+(flight_x(c.w,launch)-cabin)*left*left/(ROOF*ROOF)-(cabin+110)*away*away/250000
+        let y = roof+(flight_y(horizon,launch)-roof)*left/ROOF-away*away/3200
+        c.sleigh(x,y,min(10,ms/40),ms<LEAP)
+    }
+    c.flurry(cabin,roof,ms-ROOF)
+    if ms>=LEAP && ms<DIVE {
+        // Launch feet-first, overbalance, and flip headfirst into the flue.
+        let p = (ms-LEAP)*100/(DIVE-LEAP)
+        let x = cabin-5+32*p/100
+        let y = roof-19+3*p/100-p*(100-p)/250
+        c.santa(x,y,min(8,p/11),rim,10,0)
+    }
+    if ms>=DIVE && ms<PUFF {
+        let stuck = min(DROP-DIVE,ms-DIVE)
+        let kick = abs(stuck/46%6-3)-1
+        let sink = min(10,stuck/15)+max(0,ms-DROP)/11
+        let jiggle = if stuck>130 && ms<DROP { kick } else { 0 }
+        let waist = rim-11+sink
+        c.santa(chimney+jiggle,waist,8,rim,10,kick)
+        // Silver soles flash alternately while the boots flail in the air.
+        if stuck>105 {
+            for d in [-1i32,1i32] {
+                let sole = waist-12-jiggle*d
+                let boot = chimney+jiggle+d*(5-kick)
+                if sole>=rim { continue }
+                c.rect(boot-2,sole,5,min(4,rim-sole),0x14132a)
+                c.rect(boot-2,sole,5,1,0x86a6de)
+            }
+        }
+    }
+    c.flurry(chimney,rim,ms-DIVE-90)
+    c.flurry(chimney,rim,ms-PUFF+55)
+}

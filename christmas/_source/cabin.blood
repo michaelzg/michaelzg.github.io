@@ -34,14 +34,14 @@ fn Canvas.smoke(mut c: Canvas, x: i32, y: i32) {
     }
 }
 
-fn Canvas.cabin(mut c: Canvas, x: i32, y: i32) {
+fn Canvas.cabin(mut c: Canvas, x: i32, y: i32, ms: i32) {
     // x is the centre of the front gable. y is the foot of the porch.
     c.oval(x+14,y,47,5,0x85a9e6)
     c.oval(x+11,y+1,38,3,0x6480bc)
     c.oval(x+5,y+3,12,3,0xffdf9c)
     let dark: u32 = 0x27132e
     let trim: u32 = 0xff9448
-    c.smoke(x+27,y-63)
+    if ms==0 || ms>=PUFF+250 { c.smoke(x+27,y-63) }
     c.rect(x+21,y-64,12,21,dark)
     c.rect(x+23,y-63,8,19,0x883337)
     for i in 0..3i32 {

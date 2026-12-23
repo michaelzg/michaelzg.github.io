@@ -10,7 +10,7 @@ const note = document.querySelector('#note');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 async function start() {
-  const response = await fetch('card.wasm');
+  const response = await fetch('card.wasm?v=4');
   if (!response.ok || !ctx) throw new Error('Unable to load the Christmas scene');
   const { instance } = await WebAssembly.instantiate(await response.arrayBuffer());
   const { memory, blood_alloc, frame, __wasm_call_ctors } = instance.exports;
@@ -27,7 +27,9 @@ async function start() {
   let openedAt = null;
   let timer;
   let paused = reduced.matches;
-  const settled = 1600;
+  const settled = 2400;
+  const coverDescription = canvas.getAttribute('aria-label');
+  let launchTick = 0;
 
   function draw() {
     const { width, height } = canvas;
@@ -37,7 +39,8 @@ async function start() {
     lastTime = now;
     const tick = Math.floor(clock * 12 / 1000) % 1000000;
     const landing = openedAt === null ? 0 : Math.min(settled, 1 + Math.floor(now - openedAt));
-    const center = frame(pointer, width * height, width, height, tick, landing);
+    if (openedAt === null) launchTick = tick;
+    const center = frame(pointer, width * height, width, height, tick, landing, launchTick);
     if (!pixels || pixels.data.buffer !== memory.buffer) {
       const bytes = new Uint8ClampedArray(memory.buffer, pointer, width * height * 4);
       pixels = new ImageData(bytes, width, height);
@@ -72,11 +75,13 @@ async function start() {
 
   function toggleCard() {
     const opened = openedAt === null;
+    if (!opened) clock = 0;
+    lastTime = performance.now();
     openedAt = opened ? performance.now() - (paused ? settled : 0) : null;
     draw();
     canvas.setAttribute('aria-label', opened
-      ? 'Starship lands on a red button and lights the Christmas tree.'
-      : 'A snowman in a red hat between a cozy cabin and a Christmas tree.');
+      ? 'Starship lands on a red button, lighting the Christmas tree. The snowman cheers and Santa tumbles headfirst down the chimney.'
+      : coverDescription);
     open.setAttribute('aria-expanded', String(opened));
     open.querySelector('span').textContent = opened ? 'Close Card' : 'Open Card';
   }

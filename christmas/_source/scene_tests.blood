@@ -5,26 +5,50 @@ test "Touchdown depresses the switch and powers the tree before revealing the le
     let lamp = 172*384+209
     let star = 96*384+294
     let button = 158*384+221
-    assert frame(mut buffer, 384, 216, 0, 0) == 0
+    assert frame(mut buffer, 384, 216, 0, 0, 0) == 0
     let unlit = buffer[star]
-    assert frame(mut buffer, 384, 216, 0, TOUCHDOWN) == 0
+    assert frame(mut buffer, 384, 216, 0, TOUCHDOWN, 0) == 0
     assert buffer[button] == rgba(0xff9164)
     assert buffer[star] == unlit
     assert buffer[lamp] == rgba(0x171a39)
-    assert frame(mut buffer, 384, 216, 0, POWER) == 0
+    assert frame(mut buffer, 384, 216, 0, POWER, 0) == 0
     assert buffer[button] != rgba(0xff9164)
     assert buffer[star] != unlit
     assert buffer[lamp] == rgba(0xffde56)
-    let y = frame(mut buffer, 384, 216, 0, LETTER)
-    assert y > 0
-    assert buffer[(y*384+192).to_u64()] == rgba(0xfff6d7)
-    assert frame(mut buffer, 384, 216, 0, 0) == 0
+    assert frame(mut buffer, 384, 216, 0, LETTER, 0) == 0
+    assert frame(mut buffer, 384, 216, 0, 2400, 0) == 78
+    assert buffer[8*384+138] == rgba(0xffffff)
+    assert frame(mut buffer, 384, 216, 0, 0, 0) == 0
     assert buffer[star] == unlit
 }
 
 test "Portrait scene fills the surface and keeps the note above the snowman" {
     let buffer = [0u32; 107520]
-    let y = frame(mut buffer, 224, 480, 999999, 1600)
+    let y = frame(mut buffer, 224, 480, 999999, 2400, 0)
     assert y > 40 && y+42 < 240
     for pixel in buffer { assert pixel >> 24 == 255 }
+}
+
+test "The cover has lowered twigs, no blush and a passing silhouette" {
+    let buffer = [0u32; 82944]
+    assert frame(mut buffer, 384, 216, 0, 0, 0) == 0
+    assert buffer[169*384+169] == rgba(0x462038)
+    assert buffer[142*384+199] != rgba(0xff9992)
+    let shadow = buffer[69*384+236]
+    assert shadow == rgba(0x090b24)
+    assert frame(mut buffer, 384, 216, 36, 0, 0) == 0
+    assert buffer[69*384+236] != shadow
+    assert frame(mut buffer, 384, 216, 36, POWER, 36) == 0
+    assert buffer[142*384+160] == rgba(0xff9992)
+}
+
+test "Santa lands and dives behind the chimney rim" {
+    let buffer = [0u32; 82944]
+    assert frame(mut buffer, 384, 216, 7, ROOF, 0) == 0
+    assert buffer[102*384+98] == rgba(0xffd060)
+    assert frame(mut buffer, 384, 216, 18, DIVE, 0) == 0
+    assert buffer[97*384+112] == rgba(0xf9fbff)
+    assert buffer[81*384+112] == rgba(0xffdd50)
+    assert frame(mut buffer, 384, 216, 30, 2400, 0) > 0
+    assert buffer[81*384+112] != rgba(0xffdd50)
 }

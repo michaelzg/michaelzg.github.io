@@ -4,21 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0a1031">
-  <title>Merry Christmas!</title>
-  <meta name="description" content="A snowy cabin, a chiptune carol, and a special Christmas landing by Starship.">
-  <meta property="og:title" content="Merry Christmas!">
-  <meta property="og:image" content="https://michaelzg.com/christmas/winter.png">
+  <title>A Christmas Delivery</title>
+  <meta name="description" content="A sleigh crosses the moon above a snowy cabin. Open this pixel art Christmas card for a surprise.">
+  <meta property="og:title" content="A Christmas Delivery">
+  <meta property="og:image" content="https://michaelzg.com/christmas/winter.png?v=4">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 8'%3E%3Cpath fill='%23f43843' d='M1 0h3v1h1V0h3v1h1v3H8v1H7v1H6v1H5v1H4V7H3V6H2V5H1V4H0V1h1z'/%3E%3C/svg%3E">
-  <link rel="preload" href="jersey-10.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="card.css?v=3">
-  <script type="module" src="card.js"></script>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Cpath fill='%230a684b' d='M6 4h4v2h2v1h2v1h1v2h1v3h-3v-1h-1v-1h-1v4h-1v1H9v-1H8v-4H7v4H6v1H4v-5H3v1H2v1H0v-3h1V8h1V7h2V6h2z'/%3E%3Cpath fill='%234cbe66' d='M5 6h2v1H5v1H3v2H2v1H1V9h1V8h1V7h2zM9 6h2v1h2v1h1v1h1v2h-1v-1h-1V9h-2V8H9zM5 11h1v3H5zM9 11h1v3H9z'/%3E%3Cpath fill='%23fff6d5' d='M5 7h2v2H5zM9 7h2v2H9zM7 9h2v2H7z'/%3E%3Cpath fill='%23bd193a' d='M2 2h12v3h-3v2H9V5H7v2H5V5H2z'/%3E%3Cpath fill='%23ff3940' d='M2 1h3v1h2V1h2v1h2V1h3v3H9v1H7V4H2z'/%3E%3Cpath fill='%23ff9a65' d='M3 2h2v1H3zM11 2h2v1h-2z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="card.css?v=4">
+  <script type="module" src="card.js?v=4"></script>
 </head>
 <body>
   <main>
-    <h1 class="sr-only">Merry Christmas!</h1>
-    <canvas hidden role="img" aria-label="A smiling snowman in a red hat between a cozy cabin and a Christmas tree in the snow."></canvas>
-    <img id="still" src="winter.png" alt="Merry Christmas! A snowman outside a cozy cabin beside a Christmas tree.">
+    <h1 class="sr-only">A Christmas Delivery</h1>
+    <canvas hidden role="img" aria-label="A sleigh crosses the moon in silhouette. A straight-faced snowman in a red hat stands between a cozy cabin and a Christmas tree."></canvas>
+    <img id="still" src="winter.png?v=4" alt="A sleigh crosses the moon in silhouette. A straight-faced snowman in a red hat stands between a cozy cabin and a Christmas tree.">
     <div id="controls" hidden>
       <button id="motion" aria-label="Pause animation" title="Pause animation">
         <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -36,7 +35,7 @@
     </div>
     <div aria-live="polite">
       <div id="note" hidden>
-        <strong>Merry Christmas!</strong>
+        <strong class="sr-only">Merry Christmas!</strong>
         Wishing you warm socks, hot cocoa,<br>
         and a little Christmas magic.
       </div>
@@ -48,7 +47,10 @@
         <path fill="#fff8db" d="M2 10h2V9h2V8h6v1h2v1h2v1H2z"/>
         <path fill="#bd765d" d="M1 3h16v2h-2v1h-2v1h-2v2H7V7H5V6H3V5H1z"/>
         <path fill="#fff8db" d="M1 2h16v2h-2v1h-2v1h-2v1H7V6H5V5H3V4H1z"/>
-        <path fill="#ee293d" d="M6 6h2v1h2V6h2v3h-1v1h-1v1H8v-1H7V9H6z"/>
+        <path fill="#0a684b" d="M7 6h4v1h1v1h1v3h-2v-1h-1v2H8v-2H7v1H5V8h1V7h1z"/>
+        <path fill="#4cbe66" d="M6 8h1v2H6zM11 8h1v2h-1zM8 10h1v1H8z"/>
+        <path fill="#fff6d5" d="M8 8h2v2H8z"/>
+        <path fill="#ee293d" d="M6 5h2v1h2V5h2v2h-2v1H8V7H6z"/>
       </svg>
       <span>Open Card</span>
     </button>

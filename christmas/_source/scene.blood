@@ -3,7 +3,7 @@ namespace card
 // The JS host owns one RGBA8 buffer. Return the letter's center in scene
 // pixels so that its accessible, selectable text follows the artwork.
 @export("frame")
-pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32) -> i32 {
+pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32, launch: i32) -> i32 {
     let ms = opening_ms
     let c = Canvas { pixels, w, h, t }
     let extra = h - 216
@@ -11,8 +11,8 @@ pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32) -> i32 
     let horizon = 151 + extra * 3 / 5
     let cabin = w/4 - 11 - min(11, max(0, (310-w)/6))
     let feet = horizon + 23 + extra/4
-    c.winter(horizon, top)
-    c.cabin(cabin, horizon+13)
+    c.winter(horizon, top, ms)
+    c.cabin(cabin, horizon+13, ms)
     c.tracks(cabin+6, horizon+19, min(14, w/31) + extra/16)
     let tree = w*3/4+6
     c.tree(tree, horizon+27, ms)
@@ -21,10 +21,10 @@ pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32) -> i32 
         c.fence(h-1, w/7, d)
         c.fir(w*side-d*6, h-5, min(125, w/3), true)
     }
-    c.snow(top)
+    c.snow(top,ms)
     if ms == 0 {
-        c.snowman(w/2, feet)
-        c.title(top)
+        c.snowman(w/2, feet,ms)
+        c.delivery(cabin,horizon,ms,launch)
         return 0
     }
 
@@ -34,12 +34,14 @@ pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32) -> i32 
     let friend = w/2 - (w/2-pad+56)*hop/340
     let jump = hop*(340-hop)/2600
     c.landing(pad, feet+2, ms)
-    c.snowman(friend, feet-jump)
+    c.snowman(friend, feet-jump,ms)
     if ms >= POWER { c.twinkle(tree,horizon+27,ms) }
+    c.delivery(cabin,horizon,ms,launch)
     if ms < LETTER { return 0 }
 
-    let center = min(horizon-108, max(top+28, 68))
-    c.note(w/2, center)
-    c.heart(friend, feet-71+abs(t/5%6-3))
-    center
+    let heading = top-12-max(0,130-(ms-LETTER))/24
+    c.title(heading)
+    c.mistletoe(friend, feet-71+abs(t/5%6-3))
+    if ms<PUFF+120 { return 0 }
+    return heading+70+extra/15
 }
