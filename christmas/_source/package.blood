@@ -1,0 +1,6 @@
+Package {
+    name: "card"
+    version: "0.1.0"
+    entry: "card.frame"
+    ffi: Ffi { symbols: ["frame"] }
+}

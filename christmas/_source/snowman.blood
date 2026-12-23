@@ -1,0 +1,77 @@
+namespace card
+
+fn Canvas.snowball(mut c: Canvas, x: i32, y: i32, rx: i32, ry: i32) {
+    c.oval(x,y,rx,ry,0x252048)
+    c.oval(x,y,rx-1,ry-1,0x8bb8f0)
+    c.oval(x-1,y-1,rx-2,ry-2,0xd9f4ff)
+    c.oval(x-2,y-2,rx-4,ry-4,0xfffefa)
+}
+
+fn Canvas.snowman(mut c: Canvas, x: i32, floor: i32) {
+    let dark: u32 = 0x231836
+    let red: u32 = 0xf52c3a
+    let y = floor-18
+    c.oval(x,floor,26,4,0x8fb5ef)
+    c.oval(x,floor,17,3,0x617ac3)
+    // Twig arms.
+    for d in [-1i32,1i32] {
+        for j in 0..13i32 {
+            let v = y-2-j*3/4
+            c.rect(x+d*(12+j)-1,v,3,3,0x462038)
+            c.dot(x+d*(12+j),v,0xb44e32)
+        }
+        c.rect(x+d*21-1,y-14,3,6,0x462038)
+        c.rect(x+d*25-2,y-9,5,2,0x462038)
+    }
+    c.snowball(x,floor-12,16,13)
+    c.rect(x-9,floor-1,19,2,0xedfaff)
+    for i in 0..2i32 {
+        c.rect(x-2,floor-15+i*6,4,4,dark)
+        c.dot(x-1,floor-15+i*6,0x7983a1)
+    }
+    // Striped scarf fluttering in the breeze.
+    let wind = abs(c.t/3%8-4)
+    for i in 0..18i32 {
+        let a = x+8+i
+        let v = y-6+abs(i-7)/2-i*wind/12
+        c.rect(a,v,1,7,0x731536)
+        c.rect(a,v+1,1,4,if i%7 < 2 { 0xffd070 } else { red })
+        if i>16 { c.rect(a,v+1,3,2,red); c.rect(a,v+4,3,2,red) }
+    }
+    c.snowball(x,y-17,14,13)
+    c.rect(x-11,y-8,23,6,0x7c1935)
+    c.rect(x-12,y-9,25,5,0xa31d3e)
+    c.rect(x-11,y-9,23,4,red)
+    c.rect(x-9,y-9,15,1,0xff7457)
+    c.rect(x+6,y-8,6,7,0x991939)
+    c.rect(x+6,y-8,5,5,0xff453e)
+
+    // A red bobble hat with a ribbed brim.
+    let brim = y - 4
+    c.oval(x+1,brim-28,12,8,dark)
+    c.oval(x+1,brim-28,11,7,0xa31b3e)
+    c.oval(x-1,brim-28,9,7,red)
+    c.rect(x-9,brim-29,18,2,0xff7754)
+    for j in 0..3i32 {
+        c.rect(x-14+j*9,brim-25+j,11,6,dark)
+        c.rect(x-13+j*9,brim-25+j,9,5,0xb32340)
+    }
+    for j in 0..27i32 {
+        let v = brim-24+j/9
+        c.rect(x-13+j,v,1,4,if j%4==1 { 0xca1f37 } else { 0xff4840 })
+        c.dot(x-13+j,v,0xff9064)
+    }
+    c.snowball(x+5,brim-36,5,5)
+    // Coal eyes and smile, rosy cheeks, and a carrot nose.
+    for d in [-1i32,1i32] {
+        let a = x+d*6-1
+        let blink = c.t%59 >= 57
+        c.rect(a-1,y-19,3,if blink { 1 } else { 4 },dark)
+        if !blink { c.dot(a,y-19,0xfffef9) }
+        c.rect(a+d*3-2,y-14,4,2,0xff9992)
+        c.rect(x-1+d*4,y-12,2,2,dark)
+    }
+    c.rect(x-3,y-11,6,2,dark)
+    c.rect(x-4,y-15,5,3,0xfd6727)
+    c.rect(x-6,y-15,6,1,0xffab28)
+}

@@ -1,0 +1,208 @@
+namespace card
+
+fn sky_ink(y: i32, horizon: i32) -> u32 {
+    let band = max(0, min(32, y*32/horizon))
+    if band < 22 { mix(0x0a1031, 0x283a86, band, 22) }
+    else { mix(0x283a86, 0xcd9bcd, band-22, 10) }
+}
+
+fn Canvas.sky(mut c: Canvas, horizon: i32, top: i32) {
+    let width = c.w
+    for y in 0..horizon { c.rect(0,y,width,1,sky_ink(y,horizon)) }
+    let mx = if width < 278 { width/6 } else { min(width*12/100,width/2-116) }
+    let my = if width < 278 { max(16,top/2) } else { top+11 }
+    for i in 0..width*horizon/190 {
+        let x = noise(2*i,width)
+        let y = noise(2*i+1,horizon)
+        if abs(x-mx)<17 && abs(y-my)<17 { continue }
+        let phase = (i*17+c.t/2)%32
+        if i%14 == 0 {
+            let r = if phase < 5 { 3 } else if phase < 12 { 2 } else { 1 }
+            c.spark(x,y,r,if i%3 == 0 { 0xffda84 } else { 0xc2dfff })
+        } else {
+            c.dot(x,y,if phase < 4 { 0xc9dbff } else { 0x687fcd })
+        }
+    }
+    // Carve a crescent from nested rings of light.
+    for dy in -26i32..=26i32 {
+        let sky = sky_ink(my+dy,horizon)
+        for dx in -26i32..=26i32 {
+            let rr = dx*dx + dy*dy
+            if rr > 26*26 { continue }
+            let glow = mix(sky,0xb1bbfe, (26*26-rr)/90, 40)
+            let dark = (dx-5)*(dx-5)+(dy+4)*(dy+4)
+            if rr <= 118 && dark > 97 {
+                c.dot(mx+dx,my+dy, if rr>97 || dark<112 { 0xffda83 } else { 0xfff6c1 })
+            } else if rr < 26*26 {
+                c.dot(mx+dx,my+dy,glow)
+            }
+        }
+    }
+    c.spark(mx+11,my-5,3,0xffd875)
+    c.spark(mx+18,my+6,1,0xffe6ad)
+    // Thin bands of cloud above the ridgeline.
+    for i in 0..width/12 {
+        let x = noise(777+i,width)
+        let y = horizon-25-noise(827+i,25)
+        let ink = mix(sky_ink(y,horizon),0xeeb4db,1,7)
+        c.rect(x-11,y,24,1,ink)
+        c.rect(x-5,y-1,14,1,ink)
+        c.rect(x+11,y+2,12,1,ink)
+    }
+}
+
+// Stepped ridgelines recede from the dark pines to the snowy peaks.
+fn Canvas.ridge(mut c: Canvas, horizon: i32, level: i32) {
+    let mid = c.w/2
+    let above = 54-level*14
+    let ink: u32 = match level { 0 => 0x575ca6, 1 => 0x323f85, _ => 0x1e306b }
+    for x in 0..c.w {
+        let j = x+37*level
+        let a = noise(j/49+5,25)
+        let b = noise(j/49+6,25)
+        let dy = (a*(49-j%49) + b*(j%49))/49
+        let y = horizon-above+dy + noise(j/3,3) + min(11, abs(abs(x-mid)-83)/6)
+        c.rect(x,y,1,horizon-y,ink)
+        if level == 0 && dy < 12 {
+            c.rect(x,y,1,12-dy+noise(j/3,4),if a>b { 0x8895db } else { 0xa8b5ea })
+        }
+        if level > 0 && x%3 == 0 {
+            let h = 2+noise(j,level*4)
+            c.rect(x,y-h,1,h+3,ink)
+            c.rect(x-1,y-h/2,3,h/2+3,ink)
+        }
+    }
+}
+
+fn Canvas.fir(mut c: Canvas, x: i32, base: i32, h: i32, near: bool) {
+    let shade: u32 = if near { 0x0b173b } else { 0x14265b }
+    let pine: u32 = if near { 0x122b52 } else { 0x243e79 }
+    let blue: u32 = if near { 0x4862ab } else { 0x546eba }
+    let snow: u32 = if near { 0xb1d2ff } else { 0x86aaef }
+    let tip = base-h
+    c.rect(x-h/32,tip,1+2*(h/32),h,shade)
+    for layer in 0..6i32 {
+        let y = tip+(layer*layer+9*layer+11)*h/88
+        let r = 2+(layer+2)*h/26
+        for i in -r..=r {
+            let a = abs(i)
+            let branch = (a*4/r)
+            let tooth = noise((i+r)/3+layer*11, max(2,h/25))
+            let edge = y - (r-a)*4/3 - tooth + (a%4)/2
+            let end = y + tooth - abs(a-r/2)/4 - (branch%2)*h/32
+            c.rect(x+i,edge,1,end-edge+2,shade)
+            c.rect(x+i,edge,1,end-edge-h/24,pine)
+            let lip = min(end, y+tooth-max(1,h/19) - abs((a+1)%6-3))
+            let feather = min(lip-1, edge + (lip-edge)*2/3)
+            c.rect(x+i,edge,1,lip-edge,blue)
+            c.rect(x+i,edge,1,feather-edge,if i<0 && near { 0x7396d5 } else { snow })
+            if near {
+                c.rect(x+i,edge,1,max(1,(feather-edge)/2),if i<0 { snow } else { 0xe0efff })
+            }
+        }
+    }
+}
+
+fn Canvas.ground(mut c: Canvas, horizon: i32) {
+    let w = c.w
+    let h = c.h
+    for x in 0..w {
+        let y = horizon - abs(x-w/2)*9/w - noise(x/8,2)
+        c.rect(x,y,1,h-y,0xa3c6fb)
+        c.rect(x,y,1,3,0xd5e9ff)
+        let dy = (x+30)%127-63
+        let crest = horizon+3+dy*dy/405
+        c.rect(x,crest,1,h-crest,0xe2f3ff)
+        let d = abs(x-w/2)*100/w
+        let drift = horizon+(h-horizon)*(40+d/2)/100
+        c.rect(x,drift,1,h-drift,0xc5dfff)
+        c.rect(x,drift,1,3,0xf2fcff)
+        let lip = h-6-(d*d/135)
+        c.rect(x,lip,1,h-lip,0x91b6ed)
+        c.rect(x,lip,1,4,0xabcff9)
+    }
+    for i in 0..w*(h-horizon)/95 {
+        let x = noise(i*13,w)
+        let y = horizon+noise(i*19,h-horizon)
+        let length = noise(i*41,8)+1
+        c.rect(x,y,length,1,if i%2 == 0 { 0xffffff } else { 0xadcdf8 })
+        if i%6 == 0 { c.rect(x+length+2,y,2,1,0xffffff) }
+    }
+}
+
+fn Canvas.winter(mut c: Canvas, horizon: i32, top: i32) {
+    c.sky(horizon,top)
+    for i in 0..3i32 { c.ridge(horizon,i) }
+    for i in 0..c.w/13+1 {
+        let x = i*13+noise(i,7)
+        c.fir(x,horizon+2,11+noise(i+13,24),false)
+    }
+    c.ground(horizon)
+    for side in [0i32,1i32] {
+        let x = side*c.w
+        let d = 1-2*side
+        c.fir(x+d*32,horizon,54+side*8,false)
+        c.fir(x+d*9,horizon+11,89+side*13,false)
+    }
+}
+
+// Two speeds and several sizes of flakes drifting on the same breeze.
+fn Canvas.snow(mut c: Canvas, top: i32) {
+    for i in 0..c.w*c.h/360 {
+        let z = 1+i%3
+        let sway = abs((c.t/2+i)%26-13)
+        let x = (noise(i*7,c.w) + sway/2 + c.t*z/19) % c.w
+        let y = (noise(i+922,c.h) + c.t*z/4) % c.h
+        if y>top-3 && y<top+62 && abs(x-c.w/2)<100 { continue }
+        if i%13 == 0 {
+            c.rect(x-1,y,3,1,0xffffff)
+            c.rect(x,y-1,1,3,0xffffff)
+        } else if i%5 == 0 {
+            c.rect(x,y,2,2,0xf9faff)
+        } else {
+            c.dot(x,y,if z==1 { 0xabcaf4 } else { 0xffffff })
+        }
+    }
+}
+
+fn Canvas.tracks(mut c: Canvas, door: i32, y: i32, count: i32) {
+    let dx = c.w/2-door-16
+    for i in 0..count {
+        let x = door+i*i*dx/(count*count) + (i%2)*3
+        let v = y + i*(count*2-i)*(c.h-216+44)/(4*count*count) + 2*(i%2)
+        c.rect(x,v+1,5,2,0xffffff)
+        c.rect(x-1,v,5,2,0x97bae9)
+        c.rect(x,v,3,1,0x789bd2)
+    }
+}
+
+fn Canvas.fence(mut c: Canvas, y: i32, length: i32, dir: i32) {
+    let start = if dir > 0 { 0 } else { c.w-1 }
+    for i in 0..length {
+        let x = start+i*dir
+        let v = y-i/5
+        c.rect(x,v-4,1,6,0x8fb2ea)
+        for j in 0..2i32 {
+            let k = v-11-j*7
+            c.rect(x,k,1,5,0x2f1c42)
+            c.rect(x,k,1,3,0x8b4540)
+            c.rect(x,k-1,1,2,0xb0d5ff)
+            c.rect(x,k-3,1,2+noise(i/4,2),0xedfbff)
+        }
+    }
+    for j in 0..length/24+1 {
+        let i = length-j*24
+        let x = start+i*dir
+        let v = y-i/5
+        c.rect(x-4,v-24,9,22,0x291932)
+        c.rect(x-3,v-22,7,19,0x763840)
+        c.rect(x-3,v-22,3,18,0xc06947)
+        c.rect(x-2,v-16,1,1,0x482238)
+        c.rect(x-2,v-9,1,1,0x482238)
+        c.rect(x-5,v-25,11,5,0x99bdeb)
+        c.rect(x-6,v-24,13,3,0xe8f6ff)
+        c.rect(x-4,v-26,9,3,0xffffff)
+        c.oval(x,v-3,8,3,0xc9e5ff)
+        c.oval(x-2,v-5,6,2,0xf6fcff)
+    }
+}

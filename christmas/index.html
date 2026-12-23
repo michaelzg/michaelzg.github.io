@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a1031">
+  <title>Merry Christmas!</title>
+  <meta name="description" content="A snowy cabin, a chiptune carol, and a special Christmas landing by Starship.">
+  <meta property="og:title" content="Merry Christmas!">
+  <meta property="og:image" content="https://michaelzg.com/christmas/winter.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 8'%3E%3Cpath fill='%23f43843' d='M1 0h3v1h1V0h3v1h1v3H8v1H7v1H6v1H5v1H4V7H3V6H2V5H1V4H0V1h1z'/%3E%3C/svg%3E">
+  <link rel="preload" href="jersey-10.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="card.css">
+  <script type="module" src="card.js"></script>
+</head>
+<body>
+  <main>
+    <h1 class="sr-only">Merry Christmas!</h1>
+    <canvas hidden role="img" aria-label="A smiling snowman in a red hat between a cozy cabin and a Christmas tree in the snow."></canvas>
+    <img id="still" src="winter.png" alt="Merry Christmas! A snowman outside a cozy cabin beside a Christmas tree.">
+    <div id="controls" hidden>
+      <button id="motion" aria-label="Pause animation" title="Pause animation">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path class="on" d="M3 2h4v12H3zm6 0h4v12H9z"/>
+          <path class="off" d="M4 2h2v1h2v2h2v1h2v1h2v2h-2v1h-2v1H8v2H6v1H4z"/>
+        </svg>
+      </button>
+      <button id="music" aria-label="Play music" title="Play music">
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M1 6h3V5h1V4h1V3h2v10H6v-1H5v-1H4v-1H1z"/>
+          <path class="off" d="M10 6h2v1h1V6h2v2h-1v1h1v2h-2v-1h-1v1h-2V9h1V8h-1z"/>
+          <path class="on" d="M9 5h1v1h1v4h-1v1H9zm3-2h1v1h1v2h1v4h-1v2h-1v1h-1v-2h1V5h-1z"/>
+        </svg>
+      </button>
+    </div>
+    <div aria-live="polite">
+      <div id="note" hidden>
+        <strong>Merry Christmas!</strong>
+        Wishing you warm socks, hot cocoa,<br>
+        and a little Christmas magic.
+      </div>
+    </div>
+    <button id="open" hidden aria-expanded="false" aria-controls="note">
+      <svg viewBox="0 0 18 14" aria-hidden="true">
+        <path fill="#681c36" d="M0 1h18v13H0z"/>
+        <path fill="#ffdda1" d="M1 2h16v10H1z"/>
+        <path fill="#fff8db" d="M2 10h2V9h2V8h6v1h2v1h2v1H2z"/>
+        <path fill="#bd765d" d="M1 3h16v2h-2v1h-2v1h-2v2H7V7H5V6H3V5H1z"/>
+        <path fill="#fff8db" d="M1 2h16v2h-2v1h-2v1h-2v1H7V6H5V5H3V4H1z"/>
+        <path fill="#ee293d" d="M6 6h2v1h2V6h2v3h-1v1h-1v1H8v-1H7V9H6z"/>
+      </svg>
+      <span>Open Card</span>
+    </button>
+    <footer>written in <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Blood</a></footer>
+  </main>
+</body>
+</html>

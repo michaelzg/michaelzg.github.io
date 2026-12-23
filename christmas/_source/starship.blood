@@ -1,0 +1,127 @@
+namespace card
+
+// Milliseconds from Open Card. One clock drives the engines, catch arms,
+// switch and lights so they stay in sync even when a frame is skipped.
+const TOUCHDOWN: i32 = 760
+const POWER: i32 = 850
+const LETTER: i32 = 1020
+
+fn Canvas.ship(mut c: Canvas, x: i32, y: i32) {
+    let dark: u32 = 0x0c1329
+    // The pointed stainless steel upper stage, with a dark tiled windward side.
+    for j in 0..66i32 {
+        let r = min(7, 1+j/3+min(1,j/5))
+        let v = y-66+j
+        c.rect(x-r, v, 2*r+1, 1, dark)
+        if j>0 {
+            c.rect(x-r+1, v, r+1, 1, 0xacbada)
+            c.rect(x-r/2-1, v, r/2+1, 1, 0xe6f5ff)
+            if r>3 { c.rect(x-2,v,2,1,0xffffff) }
+            c.rect(x+1, v, r-1, 1, 0x303953)
+            if j%2==0 { c.dot(x+r-2,v,0x596581) }
+        }
+    }
+    for i in 0..8i32 { c.rect(x-6,y-7-i*6,8,1,0x9baccc) }
+    c.rect(x-6,y-4,13,4,0x141a30)
+    c.rect(x-5,y-3,6,1,0x65708a)
+    // Forward and aft flaps sweep out from the hull.
+    for d in [-1i32,1i32] {
+        for i in 0..6i32 {
+            let a = x+d*(6+i)
+            c.rect(a,y-57+i*2,1,14-i*2,dark)
+            c.rect(a,y-26+i*3,1,24-i*3,dark)
+            if i<5 {
+                let ink: u32 = if d<0 { 0x879bbc } else { 0x434a66 }
+                c.rect(a,y-54+i*2,1,9-i*2,ink)
+                c.rect(a,y-22+i*3,1,18-i*3,ink)
+            }
+        }
+    }
+    c.rect(x-4,y-43,6,4,0xfdf7e8)
+    c.rect(x-4,y-43,6,1,0xdd3340)
+    c.rect(x-4,y-41,6,1,0xdd3340)
+    c.rect(x-4,y-43,3,2,0x223975)
+}
+
+fn Canvas.catch_tower(mut c: Canvas, x: i32, floor: i32, ms: i32) {
+    let h = min(68, ms*68/240)
+    if h < 3 { return }
+    let a = x-24
+    let v = floor-h
+    c.rect(a, v, 10, h, 0x151832)
+    c.rect(a+1, v, 7, h, 0x36466a)
+    for i in 0..h {
+        c.dot(a+1+abs(i%12-6),v+i,0x8899ba)
+        if i%6==0 { c.rect(a,v+i,10,1,0x182042) }
+    }
+    c.rect(a+1,v,1,h,0xc1d0e6)
+    c.rect(a-1,v,12,4,0x192141)
+    c.rect(a-1,v-1,12,2,0xb5d5f3)
+    c.rect(a+3,v-5,3,4,0x311734)
+    c.rect(a+3,v-5,3,2,if c.t%12<7 { 0xff5441 } else { 0x98263b })
+    // The far chopstick runs behind the vehicle.
+    if h>52 {
+        let span = min(25, (h-52)*2)
+        c.rect(a+9,v+14,span,4,0x151832)
+        c.rect(a+9,v+15,span,1,0x7789ad)
+    }
+}
+
+fn Canvas.switch_pad(mut c: Canvas, x: i32, y: i32, press: i32, ms: i32) {
+    let red: u32 = if press < 7 { 0xff3137 } else { 0xde2335 }
+    let cap = y-20+press+max(0,10-ms/18)
+    c.oval(x,y+1,27,3,0x7d9ed7)
+    c.rect(x-16,cap+2,33,y-cap-5,0x28112b)
+    c.rect(x-14,cap,29,y-cap-4,0x28112b)
+    c.rect(x-14,cap+3,29,y-cap-9,0x98223b)
+    c.rect(x-13,cap+1,27,6,red)
+    c.rect(x-12,cap+1,25,2,0xff9164)
+    c.rect(x-11,cap+2,5,1,0xffecb4)
+    c.rect(x-20,y-7,41,8,0x141a36)
+    c.rect(x-18,y-8,37,8,0x141a36)
+    c.rect(x-18,y-6,37,5,0x4a5276)
+    c.rect(x-18,y-7,37,2,0xb3c7e8)
+    for i in 0..5i32 {
+        let ink: u32 = if press >= 7 { 0xffde56 } else { 0x171a39 }
+        c.rect(x-14+i*6,y-4,5,2,ink)
+    }
+}
+
+fn Canvas.landing(mut c: Canvas, x: i32, y: i32, ms: i32) {
+    let press = min(7, max(0,ms-TOUCHDOWN)*7/(POWER-TOUCHDOWN))
+    c.catch_tower(x,y,ms)
+    c.switch_pad(x,y,press,ms)
+    let remaining = max(0, TOUCHDOWN-ms)
+    let gap = ((y-20)*remaining*remaining + TOUCHDOWN*TOUCHDOWN-1)/(TOUCHDOWN*TOUCHDOWN)
+    let base = y-20-gap+press
+    if remaining>0 {
+        let flame = min(gap, 20+ms/27%5)
+        for j in 0..flame {
+            let r = 5-j*5/flame
+            c.rect(x-r,base+j,2*r+1,1,0xff7431)
+            c.rect(x-r+1,base+j,r*2-1,1,if j<8 { 0xbcfaff } else { 0xffd749 })
+            c.rect(x-r/2,base+j,max(1,r),1,0xffffff)
+        }
+    }
+    c.ship(x,base)
+    if ms>580 {
+        // Close the near arm across the lift points as the switch compresses.
+        let reach = min(24, (ms-580)/10)
+        c.rect(x-18,y-54+press,reach,5,0x13172d)
+        c.rect(x-18,y-53+press,reach,2,0x91a4c0)
+        c.rect(x-18,y-53+press,min(6,reach),2,0xffad33)
+    }
+    // A short cloud of displaced snow clears the pad after touchdown.
+    if ms>550 && ms<1100 {
+        for i in 0..20i32 {
+            let age = (ms-550)/14 - i/2
+            if age<0 || age>25 { continue }
+            let d = if i%2==0 { 1i32 } else { -1i32 }
+            let a = x+d*(9+age+noise(i,8))
+            let b = y-12-noise(i,7)-age*(26-age)/16
+            let r = min(4,1+(25-age)/4)
+            c.oval(a,b,r+1,r,0xbfdcff)
+            c.oval(a,b-1,r,r-1,0xffffff)
+        }
+    }
+}

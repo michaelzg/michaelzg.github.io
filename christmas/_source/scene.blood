@@ -1,0 +1,45 @@
+namespace card
+
+// The JS host owns one RGBA8 buffer. Return the letter's center in scene
+// pixels so that its accessible, selectable text follows the artwork.
+@export("frame")
+pub fn frame(mut pixels: [u32], w: i32, h: i32, t: i32, opening_ms: i32) -> i32 {
+    let ms = opening_ms
+    let c = Canvas { pixels, w, h, t }
+    let extra = h - 216
+    let top = 20 + extra / 4
+    let horizon = 151 + extra * 3 / 5
+    let cabin = w/4 - 11 - min(11, max(0, (310-w)/6))
+    let feet = horizon + 23 + extra/4
+    c.winter(horizon, top)
+    c.cabin(cabin, horizon+13)
+    c.tracks(cabin+6, horizon+19, min(14, w/31) + extra/16)
+    let tree = w*3/4+6
+    c.tree(tree, horizon+27, ms)
+    for side in [0i32, 1i32] {
+        let d = 1 - 2*side
+        c.fence(h-1, w/7, d)
+        c.fir(w*side-d*6, h-5, min(125, w/3), true)
+    }
+    c.snow(top)
+    if ms == 0 {
+        c.snowman(w/2, feet)
+        c.title(top)
+        return 0
+    }
+
+    // The snowman hops aside to make room for Starship.
+    let pad = w/2 + min(17, 4+(w-224)/4)
+    let hop = min(ms, 340)
+    let friend = w/2 - (w/2-pad+56)*hop/340
+    let jump = hop*(340-hop)/2600
+    c.landing(pad, feet+2, ms)
+    c.snowman(friend, feet-jump)
+    if ms >= POWER { c.twinkle(tree,horizon+27,ms) }
+    if ms < LETTER { return 0 }
+
+    let center = min(horizon-108, max(top+28, 68))
+    c.note(w/2, center)
+    c.heart(friend, feet-71+abs(t/5%6-3))
+    center
+}

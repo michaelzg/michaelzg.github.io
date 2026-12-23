@@ -1,0 +1,131 @@
+namespace card
+
+fn Canvas.present(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, paper: u32, ribbon: u32) {
+    let mid = x+w/2
+    c.rect(x-1,y-h-1,w+2,h+3,0x292044)
+    c.rect(x,y-h,w,h+1,paper)
+    c.rect(x+w-4,y-h,4,h+1,mix(paper,0x3b193e,1,3))
+    c.rect(x,y-h+2,w,2,mix(paper,0x3b193e,1,2))
+    c.rect(x-1,y-h,w+2,2,mix(paper,0xfff0b0,1,4))
+    c.rect(mid-2,y-h-2,3,h+3,ribbon)
+    for d in [-1i32,1i32] {
+        c.rect(mid-2+3*d,y-h-4,3,3,ribbon)
+        c.dot(mid-1+3*d,y-h-3,0x973340)
+    }
+}
+
+fn Canvas.tree_star(mut c: Canvas, x: i32, y: i32, powered: bool) {
+    if powered { c.glow(x,y,17,0xffd069) }
+    let sprite = r#".......#.......
+.......#.......
+......###......
+......###......
+.....#####.....
+###############
+.#############.
+..###########..
+...#########...
+....#######....
+...#########...
+...####.####...
+...##.....##...
+..#.........#.."#
+    for layer in 0..3i32 {
+        for i in 0..sprite.len() {
+            if sprite.byte(i) != '#' { continue }
+            let a = x+(i%16).to_i32()-7
+            let b = y+(i/16).to_i32()-7
+            match layer {
+                0 => c.rect(a-1,b-1,3,4,if powered { 0xff921f } else { 0x9c492c }),
+                1 => c.dot(a,b,if powered { 0xffdf44 } else { 0xee952c }),
+                _ => if b <= y || a < x { c.dot(a,b,if powered { 0xfffeb4 } else { 0xffcc56 }) },
+            }
+        }
+    }
+    if !powered { return }
+    c.spark(x,y,4+c.t/7%2,0xfffffd)
+    if c.t%44 < 22 { c.spark(x-10,y-4,1,0xffe769) }
+    if (c.t+10)%44 < 22 { c.spark(x+9,y+1,2,0xffe769) }
+}
+
+fn Canvas.tree(mut c: Canvas, x: i32, y: i32, ms: i32) {
+    let powered = ms>=POWER
+    c.oval(x,y,41,6,0x96b7ed)
+    c.oval(x,y-2,32,4,0x5279be)
+    c.rect(x-6,y-16,13,16,0x311e38)
+    c.rect(x-4,y-15,5,15,0x974832)
+    // Overlapping tiers with scalloped tips and a little snow.
+    for l in 0..4i32 {
+        let layer = 3-l
+        let r = 13+layer*7
+        let base = y-58+layer*16
+        for i in -r..=r {
+            let a = abs(i)
+            let start = base-(r-a)*(23+layer*6)/r
+            let rim = base + 2 - a*a*5/(r*r) - abs((a+4)%9-4)
+            let trim = (a+2)%9
+            c.rect(x+i,start,1,rim-start+5,0x09263c)
+            c.rect(x+i,start,1,rim-start+3,0x07514b)
+            c.rect(x+i,start,1,rim-start-1,0x118062)
+            c.rect(x+i,start,1,rim-start-5,0x0b6554)
+            if trim < 3 { c.rect(x+i,rim-4,1,4-trim,0x28ad78) }
+            if a>r-6 || (a>5 && (a+layer*3)%16<6) {
+                c.rect(x+i,rim,1,3,0x91c4e4)
+                c.rect(x+i,rim,1,1+noise(a,2),0xebffff)
+            }
+        }
+    }
+    for layer in 0..4i32 {
+        let r = 9+6*layer
+        let base = y-64+layer*16
+        let dir = if layer%2 == 1 { -1i32 } else { 1i32 }
+        for j in -r..=r {
+            let dy = (r*r - j*j)*6/(r*r) + dir*j/5
+            c.rect(x+j,base+dy-3,1,2,0x2d3232)
+            c.dot(x+j,base+dy-3,if powered { 0xffd85f } else { 0x956248 })
+        }
+        for j in 0..=layer+2 {
+            let i = j*2*r/(layer+2)-r
+            let dy = (r*r - i*i)*6/(r*r) + dir*i/5
+            let v = base+dy-1
+            if powered {
+                c.glow(x+i,v,5,0xffd540)
+                c.bulb(x+i,v,j+layer*2)
+                if (c.t/3+j+layer)%4==0 { c.spark(x+i,v,2,0xfffbb3) }
+            } else {
+                c.rect(x+i-1,v-1,3,3,0x112f43)
+                c.dot(x+i,v,0xa9a993)
+            }
+        }
+        for j in 0..=layer {
+            let i = (j*2-layer)*6 + dir*3
+            let v = base-8+noise(j+layer*3,4)
+            let ink: u32 = match (j+layer)%3 { 0 => 0xff3643, 1 => 0xffb824, _ => 0x27caff }
+            c.rect(x+i-2,v-2,5,6,0x132b44)
+            c.rect(x+i-3,v-1,7,4,0x132b44)
+            c.rect(x+i-2,v-1,5,3,ink)
+            c.rect(x+i-1,v-2,3,5,ink)
+            c.dot(x+i-1,v-1,0xfff6bd)
+        }
+    }
+    c.tree_star(x,y-82,powered)
+    c.present(x-25,y,15,11,0xee3339,0xffdf56)
+    c.present(x-15,y+4,12,9,0xffb92b,0xf4313b)
+    c.present(x+13,y+2,16,14,0x4082eb,0xffdb5a)
+    c.present(x+5,y+5,14,10,0xe62440,0xffe0aa)
+}
+
+
+// The first burst subsides into the blinking string lights.
+fn Canvas.twinkle(mut c: Canvas, x: i32, y: i32, ms: i32) {
+    let time = (ms - POWER)/22
+    if time<0 || time>30 { return }
+    for i in 0..24i32 {
+        let age = time-noise(i,9)
+        if age<0 || age>21 { continue }
+        let h = noise(i+51,78)
+        let dir = if i%2==0 { 1i32 } else { -1i32 }
+        let a = x+dir*(34-h/3+age/2)
+        c.spark(a,y-10-h-age,1+min(age,21-age)/3,0xffdf62)
+    }
+}

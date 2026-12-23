@@ -1,0 +1,30 @@
+namespace card
+
+test "Touchdown depresses the switch and powers the tree before revealing the letter" {
+    let buffer = [0u32; 82944]
+    let lamp = 172*384+209
+    let star = 96*384+294
+    let button = 158*384+221
+    assert frame(mut buffer, 384, 216, 0, 0) == 0
+    let unlit = buffer[star]
+    assert frame(mut buffer, 384, 216, 0, TOUCHDOWN) == 0
+    assert buffer[button] == rgba(0xff9164)
+    assert buffer[star] == unlit
+    assert buffer[lamp] == rgba(0x171a39)
+    assert frame(mut buffer, 384, 216, 0, POWER) == 0
+    assert buffer[button] != rgba(0xff9164)
+    assert buffer[star] != unlit
+    assert buffer[lamp] == rgba(0xffde56)
+    let y = frame(mut buffer, 384, 216, 0, LETTER)
+    assert y > 0
+    assert buffer[(y*384+192).to_u64()] == rgba(0xfff6d7)
+    assert frame(mut buffer, 384, 216, 0, 0) == 0
+    assert buffer[star] == unlit
+}
+
+test "Portrait scene fills the surface and keeps the note above the snowman" {
+    let buffer = [0u32; 107520]
+    let y = frame(mut buffer, 224, 480, 999999, 1600)
+    assert y > 40 && y+42 < 240
+    for pixel in buffer { assert pixel >> 24 == 255 }
+}

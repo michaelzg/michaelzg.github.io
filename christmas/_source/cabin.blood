@@ -1,0 +1,131 @@
+namespace card
+
+fn Canvas.bulb(mut c: Canvas, x: i32, y: i32, index: i32) {
+    let color: u32 = match index%5 {
+        0 => 0xff4249, 1 => 0xffbc27, 2 => 0x3cf5cd, 3 => 0xff5492, _ => 0xffce39
+    }
+    let lit = (c.t/6+index)%4 != 0
+    c.rect(x-1,y-1,3,3,if lit { color } else { mix(color,0x352446,1,3) })
+    if lit {
+        c.rect(x,y-1,1,2,0xfff5b5)
+        if (c.t/4+index*3)%17 == 0 { c.spark(x,y,3,0xffeba5) }
+    }
+}
+
+fn Canvas.window(mut c: Canvas, x: i32, y: i32, w: i32) {
+    c.rect(x-3,y-3,w+6,18,0x36182c)
+    c.rect(x-2,y-2,w+4,16,0xb45634)
+    c.rect(x-1,y-1,w+2,14,0xff852c)
+    c.rect(x,y,w,12,0xffce54)
+    c.rect(x+1,y+2,w-2,9,0xfff69f)
+    for a in 0..w/6-1 { c.rect(x+a*6+5,y,1,12,0x98392b) }
+    c.rect(x,y+5,w,1,0xb34c28)
+    c.rect(x-3,y+13,w+6,2,0x9ab8ed)
+    c.rect(x-2,y+12,w+3,2,0xfff9db)
+}
+
+fn Canvas.smoke(mut c: Canvas, x: i32, y: i32) {
+    for i in 0..5i32 {
+        let age = (i*15+c.t)%75
+        if age>55 { continue }
+        let dx = age*age/245 + abs(age%26-13)/4
+        let gray = mix(0x9aaddb, 0x313f82, age, 56)
+        c.oval(x-dx+2,y-age/3,2+age/12,2+age/22,gray)
+    }
+}
+
+fn Canvas.cabin(mut c: Canvas, x: i32, y: i32) {
+    // x is the centre of the front gable. y is the foot of the porch.
+    c.oval(x+14,y,47,5,0x85a9e6)
+    c.oval(x+11,y+1,38,3,0x6480bc)
+    c.oval(x+5,y+3,12,3,0xffdf9c)
+    let dark: u32 = 0x27132e
+    let trim: u32 = 0xff9448
+    c.smoke(x+27,y-63)
+    c.rect(x+21,y-64,12,21,dark)
+    c.rect(x+23,y-63,8,19,0x883337)
+    for i in 0..3i32 {
+        c.rect(x+23,y-61+i*3,5-i%2*2,2,0xcd6441)
+        c.rect(x+29,y-60+i*3,2,2,0xa54d39)
+    }
+    c.rect(x+20,y-65,14,5,dark)
+    c.rect(x+19,y-65,16,3,0xb0cefb)
+    c.rect(x+20,y-67,13,3,0xf9fbff)
+    c.rect(x+23,y-64,2,4,0xe7f3ff)
+    // Log walls and the two planes of the roof.
+    c.rect(x-23,y-30,76,31,dark)
+    for k in 0..7i32 {
+        let v = y-28+k*4
+        c.rect(x-22,v,44,3,0xa54532)
+        c.rect(x-21,v,43,1,0xe4723b)
+        c.rect(x+23,v,29,3,0x6d2a32)
+        c.rect(x+24,v,27,1,0xa4442e)
+        c.rect(x+20,v,3,3,0x592034)
+        c.rect(x+20,v,2,1,0xf38c4a)
+        c.rect(x-24,v,3,3,0x733036)
+        c.rect(x-23,v,2,1,0xff9750)
+    }
+    for j in 0..29i32 {
+        let v = y-55+j
+        c.rect(x-j,v,j*2+1,3,dark)
+        if j > 2 {
+            c.rect(x-j+2,v,j*2-3,1,if j%4 == 1 { 0x843232 } else { 0xd36236 })
+        }
+        c.rect(x+j,v,31,5,dark)
+        c.rect(x+j,v,30,2,if j<6 { 0xf3ffff } else { 0xb0cdf6 })
+        if j>6 && j<22 {
+            c.rect(x+j+3+noise(j,15),v,noise(j,9)+3,1,0xcee4ff)
+        }
+    }
+    // Snow ledge, icicles and lights.
+    c.rect(x+23,y-31,37,7,dark)
+    c.rect(x+24,y-32,35,4,0x8dace1)
+    c.rect(x+24,y-33,34,3,0xe5f3ff)
+    for k in 0..10i32 {
+        c.rect(x+26+k*3,y-31,2,noise(k,5)+2,0xe5f3ff)
+    }
+    for d in [-1i32,1i32] {
+        for i in 0..29i32 {
+            let a = x+d*i
+            let v = y-57+i
+            c.rect(a-2,v,5,8,dark)
+            c.rect(a-1,v+2,3,4,0xb04f30)
+            c.rect(a,v+4,2,1,trim)
+            c.rect(a-2,v-2,5,5,0x9bbeee)
+            c.rect(a-2,v-4,5,5,0xf0fbff)
+            if i%8 == 0 { c.rect(a-1,v-5,4,2,0xf0fbff) }
+        }
+        for j in 0..4i32 { c.bulb(x+d*(4+6*j),y-46+6*j,j+2+d) }
+    }
+    for i in 0..5i32 { c.bulb(x+31+i*6,y-25+i%2,i) }
+
+    // Attic window and shutters.
+    c.oval(x,y-35,7,7,dark)
+    c.oval(x,y-35,6,6,0xff8d37)
+    c.oval(x,y-35,5,5,0xffe772)
+    c.rect(x-5,y-35,11,1,0xa24826)
+    c.rect(x,y-40,1,11,0xa24826)
+    c.window(x-17,y-19,12)
+    c.window(x+28,y-19,18)
+
+    // A wreath hung on the door.
+    c.rect(x+1,y-24,17,25,dark)
+    c.rect(x+2,y-23,15,23,0xf4863b)
+    c.rect(x+3,y-22,13,22,0x622534)
+    for i in 0..4i32 { c.rect(x+4+i*3,y-21,2,20,0x983335) }
+    c.rect(x+13,y-8,2,2,0xffd965)
+    c.oval(x+9,y-15,5,5,0x0f493b)
+    c.oval(x+9,y-15,4,4,0x28a057)
+    c.oval(x+9,y-15,2,2,0x672033)
+    c.rect(x+6,y-13,7,2,0xef3540)
+    c.dot(x+6,y-16,0xffde54)
+    c.dot(x+10,y-18,0xffde54)
+    c.rect(x-1,y-1,21,3,0x472038)
+    c.rect(x-1,y-2,21,2,trim)
+    c.rect(x-3,y+1,25,3,0x76414c)
+    c.rect(x-3,y+1,25,1,0xffbf67)
+    for i in 0..4i32 {
+        c.oval(x-23+i*4,y,6,3-i%2,0xecf8ff)
+        c.oval(x+38+i*5,y,8,3+i%2,0xe0edff)
+    }
+}

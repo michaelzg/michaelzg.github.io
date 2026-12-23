@@ -1,0 +1,73 @@
+namespace card
+
+// Draw in whole pixels. The host supplies a row-major RGBA8 surface.
+@derive(Copy)
+struct Canvas { pixels: [u32], w: i32, h: i32, t: i32 }
+
+fn rgba(rgb: u32) -> u32 {
+    0xff000000 | ((rgb & 255) << 16) | (rgb & 0xff00) | (rgb >> 16)
+}
+
+fn mix(a: u32, b: u32, n: i32, d: i32) -> u32 {
+    let m = (d - n).to_u32()
+    let k = n.to_u32()
+    let div = d.to_u32()
+    let r = ((a >> 16) * m + (b >> 16) * k) / div
+    let g = (((a >> 8) & 255) * m + ((b >> 8) & 255) * k) / div
+    let blue = ((a & 255) * m + (b & 255) * k) / div
+    (r << 16) | (g << 8) | blue
+}
+
+fn abs(i: i32) -> i32 { if i < 0 { -i } else { i } }
+fn min(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+fn max(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+
+@overflow(wrap)
+fn noise(i: i32, n: i32) -> i32 {
+    let v = i * 2548597 + 23517
+    v = (v ^ (v >> 13)) * 15485863
+    ((v ^ (v >> 16)) & 0x7fffffff) % n
+}
+
+fn Canvas.dot(mut c: Canvas, x: i32, y: i32, ink: u32) {
+    if x >= 0 && x < c.w && y >= 0 && y < c.h {
+        c.pixels[(y * c.w + x).to_u64()] = rgba(ink)
+    }
+}
+
+fn Canvas.rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, ink: u32) {
+    let color = rgba(ink)
+    let x0 = max(0, x)
+    let x1 = min(c.w, x + w)
+    if x0 >= x1 { return }
+    for j in max(0, y)..min(c.h, y + h) {
+        let offset = j * c.w
+        for i in x0..x1 { c.pixels[(offset + i).to_u64()] = color }
+    }
+}
+
+fn Canvas.oval(mut c: Canvas, x: i32, y: i32, rx: i32, ry: i32, ink: u32) {
+    let edge = rx
+    for j in 0..=ry {
+        while edge * edge * ry * ry + j * j * rx * rx > rx * rx * ry * ry {
+            edge -= 1
+        }
+        c.rect(x - edge, y - j, 2 * edge + 1, 1, ink)
+        if j > 0 { c.rect(x - edge, y + j, 2 * edge + 1, 1, ink) }
+    }
+}
+
+// Warm pools of light under the star and individual lamps.
+fn Canvas.glow(mut c: Canvas, x: i32, y: i32, r: i32, color: u32) {
+    for j in -r..=r {
+        for i in -r..=r {
+            let d = i*i+j*j
+            let a = x+i
+            let b = y+j
+            if d>=r*r || a<0 || b<0 || a>=c.w || b>=c.h { continue }
+            let k = (b*c.w+a).to_u64()
+            let rgb = rgba(c.pixels[k] & 0xffffff) & 0xffffff
+            c.pixels[k] = rgba(mix(rgb, color, r*r-d, 2*r*r))
+        }
+    }
+}
