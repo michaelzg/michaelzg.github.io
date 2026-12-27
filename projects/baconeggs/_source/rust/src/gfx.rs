@@ -145,27 +145,6 @@ fn tex_params(gl: &GL, min: u32) {
     gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_WRAP_T, GL::CLAMP_TO_EDGE as i32);
 }
 
-/// An sRGB colour texture (sampling returns linear values), mipmapped.
-pub fn texture(gl: &GL, w: i32, h: i32, rgba: &[u8]) -> WebGlTexture {
-    let t = gl.create_texture().expect("texture");
-    gl.bind_texture(GL::TEXTURE_2D, Some(&t));
-    gl.pixel_storei(GL::UNPACK_ALIGNMENT, 1);
-    let _ = gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
-        GL::TEXTURE_2D,
-        0,
-        GL::SRGB8_ALPHA8 as i32,
-        w,
-        h,
-        0,
-        GL::RGBA,
-        GL::UNSIGNED_BYTE,
-        Some(rgba),
-    );
-    gl.generate_mipmap(GL::TEXTURE_2D);
-    tex_params(gl, GL::LINEAR_MIPMAP_LINEAR);
-    t
-}
-
 pub struct Target {
     pub fb: WebGlFramebuffer,
     pub tex: WebGlTexture,
@@ -200,6 +179,30 @@ impl Target {
         gl.delete_framebuffer(Some(&self.fb));
         gl.delete_texture(Some(&self.tex));
     }
+}
+
+/// Depth that shaders can read and later passes can test against.
+pub fn depth_texture(gl: &GL, w: i32, h: i32) -> WebGlTexture {
+    let tex = gl.create_texture().expect("texture");
+    gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
+    gl.tex_storage_2d(GL::TEXTURE_2D, 1, GL::DEPTH_COMPONENT24, w, h);
+    tex_params(gl, GL::NEAREST);
+    gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_MAG_FILTER, GL::NEAREST as i32);
+    tex
+}
+
+/// A framebuffer over textures that already exist: colour, glow, and maybe depth.
+pub fn framebuffer(gl: &GL, color: &WebGlTexture, glow: &WebGlTexture, depth: Option<&WebGlTexture>) -> WebGlFramebuffer {
+    let fb = gl.create_framebuffer().expect("framebuffer");
+    gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&fb));
+    gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::TEXTURE_2D, Some(color), 0);
+    gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT1, GL::TEXTURE_2D, Some(glow), 0);
+    if depth.is_some() {
+        gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::DEPTH_ATTACHMENT, GL::TEXTURE_2D, depth, 0);
+    }
+    gl.draw_buffers(&js_sys::Array::of2(&GL::COLOR_ATTACHMENT0.into(), &GL::COLOR_ATTACHMENT1.into()));
+    gl.bind_framebuffer(GL::FRAMEBUFFER, None);
+    fb
 }
 
 /// Multisampled colour + glow + depth buffer the scene is drawn into before resolving.

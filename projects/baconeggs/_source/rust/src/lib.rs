@@ -1,9 +1,12 @@
-//! Breakfast at the Hearth — a fire spirit keeping a skillet of bacon and eggs sizzling.
-//! Blender-built assets (GLB) rendered with a hand-written WebGL2 pipeline.
+//! Bacon and Eggs: a fire spirit keeping a skillet sizzling over a log campfire.
+//! Blender-built models (GLB) painted by a hand-written WebGL2 pipeline.
 
 mod assets;
+mod face;
+mod flame;
 mod fx;
 mod gfx;
+mod light;
 mod shaders;
 
 use std::collections::HashMap;
@@ -11,9 +14,11 @@ use std::collections::HashMap;
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlCanvasElement, WebGl2RenderingContext as GL, WebGlTexture, WebGlVertexArrayObject};
+use web_sys::{HtmlCanvasElement, WebGl2RenderingContext as GL, WebGlFramebuffer, WebGlTexture, WebGlVertexArrayObject};
 
+use face::{Expr, Mood};
 use gfx::{Mesh, Msaa, Prog, Target};
+use light::key_dir;
 
 const TAU: f32 = std::f32::consts::TAU;
 const PI: f32 = std::f32::consts::PI;
@@ -26,7 +31,7 @@ fn srgb(hex: u32) -> Vec3 {
     Vec3::new(f((hex >> 16) & 255), f((hex >> 8) & 255), f(hex & 255))
 }
 
-struct Rng(u32);
+pub struct Rng(u32);
 impl Rng {
     fn next(&mut self) -> f32 {
         let mut x = self.0;
@@ -42,170 +47,6 @@ impl Rng {
     }
 }
 
-/// Everything the painted face can do, blended smoothly between moods.
-#[derive(Clone, Copy)]
-struct Expr {
-    lids: Vec2,
-    scale: Vec2,
-    gaze_l: Vec2,
-    gaze_r: Vec2,
-    pupil: f32,
-    spiral: f32,
-    brow: Vec4,
-    brow_amt: f32,
-    tilt: f32,
-    mouth_w: f32,
-    mouth_amp: f32,
-    open: f32,
-    zig: f32,
-    mouth_tilt: f32,
-    happy: f32,
-}
-
-impl Expr {
-    fn content() -> Expr {
-        Expr {
-            lids: Vec2::ONE,
-            scale: Vec2::ONE,
-            gaze_l: Vec2::new(-0.014, 0.006),
-            gaze_r: Vec2::new(-0.014, 0.006),
-            pupil: 1.0,
-            spiral: 0.0,
-            brow: Vec4::ZERO,
-            brow_amt: 0.0,
-            tilt: 0.0,
-            mouth_w: 1.0,
-            mouth_amp: 1.0,
-            open: 0.0,
-            zig: 0.0,
-            mouth_tilt: 0.0,
-            happy: 0.0,
-        }
-    }
-    /// ^ ^ eyes and an open grin.
-    fn happy() -> Expr {
-        Expr { happy: 1.0, mouth_w: 1.15, mouth_amp: 1.1, open: 0.8, gaze_l: Vec2::ZERO, gaze_r: Vec2::ZERO, ..Expr::content() }
-    }
-    /// Heavy lids, pupils drooping, mouth a little slack.
-    fn sleepy() -> Expr {
-        Expr {
-            lids: Vec2::splat(0.42),
-            gaze_l: Vec2::new(0.0, -0.012),
-            gaze_r: Vec2::new(0.0, -0.012),
-            pupil: 0.95,
-            tilt: 0.06,
-            mouth_w: 0.7,
-            mouth_amp: 0.6,
-            open: 0.12,
-            ..Expr::content()
-        }
-    }
-    /// One eye squinting, the other wide; one brow up, one furrowed; squiggly mouth; head tilted. `s` picks the side.
-    fn confused(s: f32, rng: &mut Rng) -> Expr {
-        let (squint, wide) = (rng.range(0.42, 0.6), rng.range(1.08, 1.2));
-        let lids = if s > 0.0 { Vec2::new(squint, wide) } else { Vec2::new(wide, squint) };
-        let scale = if s > 0.0 { Vec2::new(0.92, 1.1) } else { Vec2::new(1.1, 0.92) };
-        let (furrow, arch) = (Vec2::new(0.35, -0.004), Vec2::new(-0.28, rng.range(0.03, 0.045)));
-        let brow = if s > 0.0 { Vec4::new(furrow.x, furrow.y, arch.x, arch.y) } else { Vec4::new(arch.x, arch.y, furrow.x, furrow.y) };
-        Expr {
-            lids,
-            scale,
-            gaze_l: Vec2::new(0.02 * s, 0.018),
-            gaze_r: Vec2::new(0.02 * s, 0.018),
-            pupil: 0.9,
-            spiral: 0.0,
-            brow,
-            brow_amt: 1.0,
-            tilt: rng.range(0.1, 0.18) * s,
-            mouth_w: 0.8,
-            mouth_amp: 0.7,
-            open: 0.0,
-            zig: rng.range(0.45, 0.7),
-            mouth_tilt: -0.12 * s,
-            happy: 0.0,
-        }
-    }
-    /// Spiral eyes, worried brows, slack wobbly mouth (the sway is added per frame).
-    fn dizzy() -> Expr {
-        Expr {
-            lids: Vec2::splat(1.05),
-            scale: Vec2::splat(1.08),
-            gaze_l: Vec2::ZERO,
-            gaze_r: Vec2::ZERO,
-            pupil: 1.0,
-            spiral: 1.0,
-            brow: Vec4::new(-0.3, 0.02, -0.3, 0.02),
-            brow_amt: 0.8,
-            tilt: 0.0,
-            mouth_w: 0.85,
-            mouth_amp: 1.0,
-            open: 0.35,
-            zig: 0.45,
-            mouth_tilt: 0.0,
-            happy: 0.0,
-        }
-    }
-    /// Wide eager eyes looking up, brows raised, mouth wide open for the incoming snack.
-    fn gobble() -> Expr {
-        Expr {
-            lids: Vec2::splat(1.15),
-            scale: Vec2::splat(1.1),
-            gaze_l: Vec2::new(0.0, 0.022),
-            gaze_r: Vec2::new(0.0, 0.022),
-            pupil: 0.8,
-            brow: Vec4::new(-0.15, 0.04, -0.15, 0.04),
-            brow_amt: 1.0,
-            mouth_w: 1.3,
-            mouth_amp: 1.1,
-            open: 1.5,
-            ..Expr::content()
-        }
-    }
-    /// Blissful ^ ^ while munching (the chomp itself is animated per frame).
-    fn chew() -> Expr {
-        Expr { happy: 1.0, mouth_w: 0.95, mouth_amp: 0.9, open: 0.3, zig: 0.2, ..Expr::content() }
-    }
-    fn surprised() -> Expr {
-        Expr {
-            lids: Vec2::splat(1.2),
-            scale: Vec2::splat(1.14),
-            gaze_l: Vec2::new(0.0, 0.004),
-            gaze_r: Vec2::new(0.0, 0.004),
-            pupil: 0.62,
-            spiral: 0.0,
-            brow: Vec4::new(-0.1, 0.045, -0.1, 0.045),
-            brow_amt: 1.0,
-            tilt: 0.0,
-            mouth_w: 0.4,
-            mouth_amp: 0.4,
-            open: 1.0,
-            zig: 0.0,
-            mouth_tilt: 0.0,
-            happy: 0.0,
-        }
-    }
-    fn lerp(&self, o: &Expr, k: f32) -> Expr {
-        let f = |a: f32, b: f32| a + (b - a) * k;
-        Expr {
-            lids: self.lids.lerp(o.lids, k),
-            scale: self.scale.lerp(o.scale, k),
-            gaze_l: self.gaze_l.lerp(o.gaze_l, k),
-            gaze_r: self.gaze_r.lerp(o.gaze_r, k),
-            pupil: f(self.pupil, o.pupil),
-            spiral: f(self.spiral, o.spiral),
-            brow: self.brow.lerp(o.brow, k),
-            brow_amt: f(self.brow_amt, o.brow_amt),
-            tilt: f(self.tilt, o.tilt),
-            mouth_w: f(self.mouth_w, o.mouth_w),
-            mouth_amp: f(self.mouth_amp, o.mouth_amp),
-            open: f(self.open, o.open),
-            zig: f(self.zig, o.zig),
-            mouth_tilt: f(self.mouth_tilt, o.mouth_tilt),
-            happy: f(self.happy, o.happy),
-        }
-    }
-}
-
 struct Node {
     parent: Option<usize>,
     bt: Vec3,
@@ -218,27 +59,25 @@ struct Node {
     world: Mat4,
 }
 
+/// Which shader paints a mesh. Bacon and egg white carry the seed that makes each piece its own.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Iron,
-    IronRim,
     Oil,
-    Bacon,
-    Egg,
+    Bacon(f32),
+    Egg(usize),
     Yolk,
-    WoodBark,
-    WoodSplit,
-    WoodEnd,
-    Fire,
-    Ground,
     Shell,
+    Ground,
+    /// Bark 0, riven face 1, sawn end 2, coal 3, stone 4.
+    Wood(f32),
 }
 
 struct Prim {
     mesh: Mesh,
     kind: Kind,
-    tex: Option<WebGlTexture>,
-    half: f32,
+    /// Half extents in the mesh's own space.
+    half: Vec3,
 }
 
 struct Plume {
@@ -371,6 +210,18 @@ impl Arm {
     }
 }
 
+/// Camera limits: how far it tilts and zooms.
+const PHI: (f32, f32) = (0.40, 1.36);
+const ZOOM: (f32, f32) = (3.2, 9.0);
+
+/// The dark past the firelight. Matches NIGHT in the shaders and the page behind the canvas.
+const NIGHT: u32 = 0x1a1831;
+
+const NEAR_FAR: Vec2 = Vec2::new(0.2, 40.0);
+
+/// Share of a toss spent winding up.
+const WINDUP: f32 = 0.12;
+
 const REACH_T: f32 = 0.5;
 const CARRY_T: f32 = 0.62;
 const FEED_T: f32 = 0.38;
@@ -391,10 +242,6 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     u * u * (3.0 - 2.0 * u)
 }
 
-const EYE_L: Vec2 = Vec2::new(-0.35, -0.63);
-const EYE_R: Vec2 = Vec2::new(0.25, -0.63);
-const MOUTH: Vec2 = Vec2::new(-0.07, -0.775);
-
 fn ease_out_back(u: f32) -> f32 {
     let (c1, c3) = (1.70158, 2.70158);
     1.0 + c3 * (u - 1.0).powi(3) + c1 * (u - 1.0).powi(2)
@@ -407,13 +254,18 @@ struct Pointer {
 }
 
 struct Progs {
-    cel: Prog,
+    bacon: Prog,
+    white: Prog,
+    yolk: Prog,
+    iron: Prog,
+    shell: Prog,
+    wood: Prog,
+    ground: Prog,
     hull: Prog,
     fire: Prog,
+    fire_over: Prog,
     steam: Prog,
     oil: Prog,
-    ground: Prog,
-    wood: Prog,
     points: Prog,
     bright: Prog,
     blur: Prog,
@@ -421,8 +273,25 @@ struct Progs {
     fx: Prog,
 }
 
+/// The plane the face is painted on. It turns with the camera, the way an animator cheats a face to the lens.
+#[derive(Clone, Copy)]
+struct FacePlane {
+    r: Vec3,
+    u: Vec3,
+    f: Vec3,
+    /// The point on the body's skin between the eyes.
+    o: Vec3,
+    /// sin and cos of the turn.
+    aim: Vec2,
+}
+
 struct Targets {
     msaa: Msaa,
+    depth: WebGlTexture,
+    /// The resolved scene, without and with its depth attached.
+    flat: WebGlFramebuffer,
+    deep: WebGlFramebuffer,
+    fire: Target,
     scene: Target,
     glow: Target,
     half_a: Target,
@@ -453,14 +322,14 @@ pub struct App {
     strip_hl: Vec3,
     strip_hw: Vec3,
     bacon_phase: HashMap<usize, f32>,
-    /// The two hearth logs as ground-plane segments (a.xz, b.xz) with footprint radii, for their
-    /// shadows in the ash; and per log node its shading seed and trunk radius.
+    /// Each egg on the pan floor: centre x, z and radius. And each yolk on its white.
+    eggs: [Vec4; 3],
+    yolks: [Vec3; 3],
+    /// Yolks slosh on springs: offset and speed, pushed by the skillet.
+    wob: [(Vec2, Vec2); 3],
+    pan_v: Vec3,
     logs: [Vec4; 2],
     log_r: Vec2,
-    log_params: HashMap<usize, Vec2>,
-    /// Height of the ash, and how far the logs stand out of it (for the length of their shadows).
-    ground_y: f32,
-    log_h: f32,
     // framebuffer
     w: i32,
     h: i32,
@@ -502,13 +371,13 @@ pub struct App {
     burst_at: f32,
     expr: Expr,
     expr_goal: Expr,
-    expr_kind: u8,
+    mood: Mood,
     next_expr: f32,
     dart_t: f32,
     dart_side: f32,
     spin: f32,
     face_off: Vec2,
-    after_flip: Vec<(u8, f32)>,
+    after_flip: Vec<(Mood, f32)>,
     toss_dur: f32,
     toss_lift: f32,
     toss_tilt: f32,
@@ -526,19 +395,33 @@ pub struct App {
     shells: Vec<Mat4>,
     shell_mesh: Option<usize>,
     burst_offset: Vec3,
-    last_reaction: u8,
+    last_reaction: Mood,
     forced_drops: usize,
     dizzy_amt: f32,
     // derived each frame
     flare: f32,
-    happy: f32,
     lid: f32,
+    /// Squash and stretch, on a spring, and how far fire has crept along the logs.
+    pop: (f32, f32),
+    burn: f32,
+    face: FacePlane,
+    /// Which way he is facing, about the vertical. He turns to keep looking at whoever is watching.
+    head: f32,
     mumble: f32,
     tossing: bool,
     boost: f32,
     flicker: f32,
-    /// How far the spirit has burned into its logs, 0 (a small scorch) to 1 (fully charred).
-    burn: f32,
+    light: light::Light,
+    /// The camera and size the fire was last drawn with, how many frames there have been, and the last one's length.
+    seen: Option<(f32, f32, f32, i32, i32)>,
+    frames: u32,
+    dt: f32,
+    /// How high the fire is reaching just now.
+    gust: f32,
+    /// How hard the skillet just came down, 1 fading to 0.
+    bang: f32,
+    /// Trail of each flying piece of food, in world units.
+    smears: HashMap<usize, Vec3>,
     i_pan: usize,
     i_root: usize,
     i_body: usize,
@@ -553,11 +436,6 @@ fn points_mesh(gl: &GL, a: &[f32], b: &[f32]) -> (Mesh, i32) {
 }
 
 /// Box the flame volume is ray-marched inside (world space).
-const FIRE_MIN: Vec3 = Vec3::new(-1.95, -0.36, -1.95);
-/// The char on the logs grows through this many steps over this many seconds.
-const CHAR_STEPS: f32 = 11.0;
-const CHAR_SECS: f32 = 60.0;
-const FIRE_MAX: Vec3 = Vec3::new(1.95, 2.1, 2.05);
 
 fn box_mesh(gl: &GL, lo: Vec3, hi: Vec3) -> Mesh {
     let pos: Vec<f32> = (0..8u32)
@@ -574,54 +452,11 @@ fn box_mesh(gl: &GL, lo: Vec3, hi: Vec3) -> Mesh {
 }
 
 /// Tileable 3D value noise (two octaves) that the flames scroll through.
-fn noise_texture(gl: &GL) -> WebGlTexture {
-    const N: usize = 64;
-    let mut rng = Rng(0x0BAD_5EED);
-    let lat_a: Vec<f32> = (0..8 * 8 * 8).map(|_| rng.next()).collect();
-    let lat_b: Vec<f32> = (0..16 * 16 * 16).map(|_| rng.next()).collect();
-    let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-    let sample = |lat: &[f32], per: usize, x: f32, y: f32, z: f32| -> f32 {
-        let (x0, y0, z0) = (x.floor(), y.floor(), z.floor());
-        let (fx, fy, fz) = (fade(x - x0), fade(y - y0), fade(z - z0));
-        let at = |i: usize, j: usize, k: usize| lat[((k % per) * per + (j % per)) * per + (i % per)];
-        let (i, j, k) = (x0 as usize, y0 as usize, z0 as usize);
-        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        l(
-            l(l(at(i, j, k), at(i + 1, j, k), fx), l(at(i, j + 1, k), at(i + 1, j + 1, k), fx), fy),
-            l(l(at(i, j, k + 1), at(i + 1, j, k + 1), fx), l(at(i, j + 1, k + 1), at(i + 1, j + 1, k + 1), fx), fy),
-            fz,
-        )
-    };
-    let mut data = vec![0u8; N * N * N];
-    for z in 0..N {
-        for y in 0..N {
-            for x in 0..N {
-                let (u, v, w) = (x as f32 / N as f32, y as f32 / N as f32, z as f32 / N as f32);
-                let n = sample(&lat_a, 8, u * 8.0, v * 8.0, w * 8.0) * 0.68 + sample(&lat_b, 16, u * 16.0, v * 16.0, w * 16.0) * 0.32;
-                data[(z * N + y) * N + x] = (n.clamp(0.0, 1.0) * 255.0) as u8;
-            }
-        }
-    }
-    let t = gl.create_texture().expect("texture");
-    gl.bind_texture(GL::TEXTURE_3D, Some(&t));
-    gl.pixel_storei(GL::UNPACK_ALIGNMENT, 1);
-    let _ = gl.tex_image_3d_with_opt_u8_array(GL::TEXTURE_3D, 0, GL::R8 as i32, N as i32, N as i32, N as i32, 0, GL::RED, GL::UNSIGNED_BYTE, Some(&data));
-    for (k, v) in [
-        (GL::TEXTURE_MIN_FILTER, GL::LINEAR),
-        (GL::TEXTURE_MAG_FILTER, GL::LINEAR),
-        (GL::TEXTURE_WRAP_S, GL::REPEAT),
-        (GL::TEXTURE_WRAP_T, GL::REPEAT),
-        (GL::TEXTURE_WRAP_R, GL::REPEAT),
-    ] {
-        gl.tex_parameteri(GL::TEXTURE_3D, k, v as i32);
-    }
-    t
-}
-
-// face layout, in the body's local space projected along the default view
-const FACE_F: Vec3 = Vec3::new(0.0, 0.819, 0.574);
-const FACE_U: Vec3 = Vec3::new(0.0, 0.574, -0.819);
-const BODY_RAD: Vec3 = Vec3::new(1.22, 0.42, 1.10);
+const BODY_RAD: Vec3 = Vec3::new(1.12, 0.64, 1.00);
+/// Where the mouth sits on the face plane.
+const LIPS: Vec2 = Vec2::new(0.0, -0.245);
+/// Size of the face on the body.
+const FACE_SIZE: f32 = 1.17;
 
 #[wasm_bindgen]
 impl App {
@@ -634,20 +469,24 @@ impl App {
         let gl: GL = canvas.get_context_with_context_options("webgl2", &opts)?.ok_or("WebGL2 unavailable")?.dyn_into()?;
         let hdr = gl.get_extension("EXT_color_buffer_float").ok().flatten().is_some();
         let max_samples = gl.get_parameter(GL::MAX_SAMPLES)?.as_f64().unwrap_or(4.0) as i32;
-        // Two samples keep the cel outlines smooth without quadrupling the
-        // full-size color, glow, and depth renderbuffers.
-        let samples = max_samples.clamp(0, 2);
+        // Ink lines need four samples to stay clean.
+        let samples = max_samples.clamp(0, 4);
 
         use shaders::*;
         let prog = |name: &str, vs: String, fs: String| gfx::program(&gl, name, &vs, &fs).map_err(err);
         let p = Progs {
-            cel: prog("cel", cel_vs(), cel_fs())?,
+            bacon: prog("bacon", cel_vs(), bacon_fs())?,
+            white: prog("egg white", cel_vs(), white_fs())?,
+            yolk: prog("yolk", cel_vs(), yolk_fs())?,
+            iron: prog("iron", cel_vs(), iron_fs())?,
+            shell: prog("shell", cel_vs(), shell_fs())?,
+            wood: prog("wood", cel_vs(), wood_fs())?,
+            ground: prog("ground", cel_vs(), ground_fs())?,
             hull: prog("hull", hull_vs(), hull_fs())?,
-            fire: prog("fire", fire_vs(), fire_fs())?,
+            fire: prog("fire", flame::box_vs(), flame::march_fs())?,
+            fire_over: prog("fire over", flame::box_vs(), flame::over_fs())?,
             steam: prog("steam", steam_vs(), steam_fs())?,
             oil: prog("oil", cel_vs(), oil_fs())?,
-            ground: prog("ground", cel_vs(), ground_fs())?,
-            wood: prog("wood", cel_vs(), wood_fs())?,
             points: prog("points", points_vs(), points_fs())?,
             bright: prog("bright", fullscreen_vs(), bright_fs())?,
             blur: prog("blur", fullscreen_vs(), blur_fs())?,
@@ -655,9 +494,10 @@ impl App {
             fx: prog("fx", fx_vs(), fx_fs())?,
         };
 
+        let light = light::Light::new(&gl).map_err(err)?;
+
         // ---- the Blender asset
         let asset = assets::load(glb).map_err(err)?;
-        let mut textures: HashMap<usize, WebGlTexture> = HashMap::new();
         let mut meshes = Vec::new();
         for prims in &asset.meshes {
             let mut out = Vec::new();
@@ -670,35 +510,23 @@ impl App {
                 };
                 let mesh = gfx::mesh(&gl, &[(0, 3, &pos), (1, 3, &nrm), (2, 2, &uv)], Some(&pr.idx));
                 let m = pr.material.as_str();
-                let kind = if m.starts_with("M_Bacon") {
-                    Kind::Bacon
-                } else if m.starts_with("M_Egg") {
-                    Kind::Egg
-                } else {
-                    match m {
-                        "M_Oil" => Kind::Oil,
-                        "M_IronRim" => Kind::IronRim,
-                        "M_Yolk" => Kind::Yolk,
-                        "M_WoodBark" => Kind::WoodBark,
-                        "M_WoodSplit" => Kind::WoodSplit,
-                        "M_WoodEnd" => Kind::WoodEnd,
-                        "M_Fire" => Kind::Fire,
-                        "M_Shell" => Kind::Shell,
-                        "M_Ground" => Kind::Ground,
-                        _ => Kind::Iron,
-                    }
+                let nth = || m.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1);
+                let kind = match m {
+                    _ if m.starts_with("M_Bacon") => Kind::Bacon(nth() as f32),
+                    _ if m.starts_with("M_Egg") => Kind::Egg(nth() as usize - 1),
+                    "M_Oil" => Kind::Oil,
+                    "M_Yolk" => Kind::Yolk,
+                    "M_Shell" => Kind::Shell,
+                    "M_Ground" => Kind::Ground,
+                    "M_Bark" => Kind::Wood(0.0),
+                    "M_Split" => Kind::Wood(1.0),
+                    "M_End" => Kind::Wood(2.0),
+                    "M_Coal" => Kind::Wood(3.0),
+                    "M_Stone" => Kind::Wood(4.0),
+                    _ => Kind::Iron,
                 };
-                let tex = pr.image.map(|i| {
-                    textures
-                        .entry(i)
-                        .or_insert_with(|| {
-                            let im = &asset.images[i];
-                            gfx::texture(&gl, im.w as i32, im.h as i32, &im.rgba)
-                        })
-                        .clone()
-                });
-                let half = pr.pos.iter().fold(0f32, |a, v| a.max(v[0].abs()));
-                out.push(Prim { mesh, kind, tex, half });
+                let half = pr.pos.iter().fold(Vec3::ZERO, |a, v| a.max(Vec3::from(*v).abs()));
+                out.push(Prim { mesh, kind, half });
             }
             meshes.push(out);
         }
@@ -722,9 +550,6 @@ impl App {
         let i_pan = get("Pan")?;
         let i_root = get("SpiritRoot")?;
         let i_body = get("SpiritBody")?;
-        // the mound sits centred under the pan, its face peeking below the front rim
-        nodes[i_body].bt = Vec3::new(0.0, 0.12, 0.0);
-        nodes[i_body].t = nodes[i_body].bt;
 
         // quad: x -0.5..0.5, y 0..1
         let quad = gfx::mesh(
@@ -739,10 +564,10 @@ impl App {
         // placeholders, replaced in build_effects once the scene is laid out
         let dummy = || points_mesh(&gl, &[0.0; 4], &[1.0; 4]);
         let (d1, d2, d3, d4) = (dummy(), dummy(), dummy(), dummy());
-        let fire_box = box_mesh(&gl, FIRE_MIN, FIRE_MAX);
+        let fire_box = box_mesh(&gl, flame::MIN, flame::MAX);
         let fxs = fx::Fx::new(&gl);
         let shell_mesh = names.get("EggShell").and_then(|&i| nodes[i].mesh);
-        let noise = noise_texture(&gl);
+        let noise = flame::noise(&gl);
 
         let mut app = App {
             gl,
@@ -765,11 +590,12 @@ impl App {
             strip_hl: Vec3::ZERO,
             strip_hw: Vec3::ZERO,
             bacon_phase: HashMap::new(),
-            logs: [Vec4::new(99.0, 99.0, 99.0, 99.1); 2],
+            eggs: [Vec4::ZERO; 3],
+            yolks: [Vec3::ZERO; 3],
+            wob: [(Vec2::ZERO, Vec2::ZERO); 3],
+            pan_v: Vec3::ZERO,
+            logs: [Vec4::ZERO; 2],
             log_r: Vec2::ZERO,
-            log_params: HashMap::new(),
-            ground_y: -0.3,
-            log_h: 0.25,
             w: 1,
             h: 1,
             css_w: 1.0,
@@ -777,10 +603,10 @@ impl App {
             hdr,
             samples,
             rt: None,
-            target: Vec3::new(0.0, 0.40, 0.14),
-            radius: 5.6,
+            target: Vec3::new(-0.06, 0.54, 0.0),
+            radius: 5.8,
             theta: 0.0,
-            phi: 0.95,
+            phi: 1.03,
             d_theta: 0.0,
             d_phi: 0.0,
             fov: 32f32.to_radians(),
@@ -797,8 +623,8 @@ impl App {
             next_blink: 1.8,
             blink_t: -1.0,
             double_blink: false,
-            gaze: Vec2::new(-0.012, 0.006),
-            gaze_target: Vec2::new(-0.012, 0.006),
+            gaze: Vec2::ZERO,
+            gaze_target: Vec2::ZERO,
             next_glance: 2.5,
             mumble_t: -99.0,
             next_mumble: 4.0,
@@ -806,9 +632,9 @@ impl App {
             poke_t: -99.0,
             saute_t: -99.0,
             burst_at: -99.0,
-            expr: Expr::content(),
-            expr_goal: Expr::content(),
-            expr_kind: 0,
+            expr: Expr::REST,
+            expr_goal: Expr::REST,
+            mood: Mood::Content,
             next_expr: 1.5,
             dart_t: 0.0,
             dart_side: 1.0,
@@ -832,17 +658,26 @@ impl App {
             shells: Vec::new(),
             shell_mesh,
             burst_offset: Vec3::ZERO,
-            last_reaction: 0,
+            last_reaction: Mood::Content,
             forced_drops: 0,
             dizzy_amt: 0.0,
             flare: 0.0,
-            happy: 0.0,
             lid: 1.0,
+            pop: (0.0, 0.0),
+            burn: 0.0,
+            face: FacePlane { r: Vec3::X, u: Vec3::Y, f: Vec3::Z, o: Vec3::Z, aim: Vec2::Y },
+            head: 0.0,
             mumble: 0.0,
             tossing: false,
             boost: 0.0,
             flicker: 1.0,
-            burn: 0.0,
+            light,
+            seen: None,
+            frames: 0,
+            dt: 0.0,
+            gust: 1.0,
+            bang: 0.0,
+            smears: HashMap::new(),
             i_pan,
             i_root,
             i_body,
@@ -865,15 +700,25 @@ impl App {
         let gl = &self.gl;
         if let Some(rt) = self.rt.take() {
             rt.msaa.free(gl);
-            for t in [&rt.scene, &rt.glow, &rt.half_a, &rt.half_b, &rt.q_a, &rt.q_b] {
+            gl.delete_texture(Some(&rt.depth));
+            gl.delete_framebuffer(Some(&rt.flat));
+            gl.delete_framebuffer(Some(&rt.deep));
+            for t in [&rt.scene, &rt.glow, &rt.fire, &rt.half_a, &rt.half_b, &rt.q_a, &rt.q_b] {
                 t.free(gl);
             }
         }
         let (w, h) = (self.w, self.h);
+        // fire is soft: about one sample to each CSS pixel is plenty
+        let fs = self.fire_scale();
+        let (scene, glow, depth) = (Target::new(gl, w, h, self.hdr), Target::new(gl, w, h, false), gfx::depth_texture(gl, w, h));
         self.rt = Some(Targets {
             msaa: Msaa::new(gl, w, h, self.samples, self.hdr),
-            scene: Target::new(gl, w, h, self.hdr),
-            glow: Target::new(gl, w, h, false),
+            flat: gfx::framebuffer(gl, &scene.tex, &glow.tex, None),
+            deep: gfx::framebuffer(gl, &scene.tex, &glow.tex, Some(&depth)),
+            fire: Target::new(gl, (w as f32 * fs).ceil() as i32, (h as f32 * fs).ceil() as i32, self.hdr),
+            depth,
+            scene,
+            glow,
             half_a: Target::new(gl, (w / 2).max(1), (h / 2).max(1), self.hdr),
             half_b: Target::new(gl, (w / 2).max(1), (h / 2).max(1), self.hdr),
             q_a: Target::new(gl, (w / 4).max(1), (h / 4).max(1), self.hdr),
@@ -910,7 +755,7 @@ impl App {
             let d = self.pinch_dist();
             if let Some(p0) = self.pinch {
                 if d > 1.0 && p0 > 1.0 {
-                    self.radius = (self.radius * p0 / d).clamp(2.8, 9.0);
+                    self.radius = (self.radius * p0 / d).clamp(ZOOM.0, ZOOM.1);
                 }
             }
             self.pinch = Some(d);
@@ -965,31 +810,48 @@ impl App {
         let arms: Vec<String> = self.arms.iter().map(|a| format!("\"{}:{:?}\"", ph(a.phase), a.item)).collect();
         let food: Vec<String> = self.food.iter().map(|f| format!("\"{}\"", fs(f.state))).collect();
         format!(
-            "{{\"t\":{:.2},\"flip\":{:.2},\"arms\":[{}],\"food\":[{}],\"expr\":{},\"snack\":{},\"chomp\":{:.2},\"chew_until\":{:.2},\"refill\":{}}}",
-            self.clock, self.saute_t, arms.join(","), food.join(","), self.expr_kind, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on
+            "{{\"t\":{:.2},\"flip\":{:.2},\"arms\":[{}],\"food\":[{}],\"mood\":\"{:?}\",\"snack\":{},\"chomp\":{:.2},\"chew_until\":{:.2},\"refill\":{}}}",
+            self.clock, self.saute_t, arms.join(","), food.join(","), self.mood, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on
         )
     }
 
     /// Testing aid: put the camera at an exact orbit position.
     pub fn debug_view(&mut self, theta: f32, phi: f32, radius: f32) {
         self.theta = theta;
-        self.phi = phi.clamp(0.22, 1.38);
-        self.radius = radius.clamp(2.8, 9.0);
+        self.phi = phi.clamp(PHI.0, PHI.1);
+        self.radius = radius.clamp(ZOOM.0, ZOOM.1);
         self.d_theta = 0.0;
         self.d_phi = 0.0;
+        self.head = theta;
+    }
+
+    /// Testing aid: hold one expression, by its place in `Mood::ALL`.
+    pub fn debug_mood(&mut self, k: usize) {
+        self.set_mood(Mood::ALL[k % Mood::ALL.len()]);
+        self.next_expr = self.clock + 1e6;
+        self.after_flip.clear();
     }
 
     pub fn wheel(&mut self, dy: f32) {
-        self.radius = (self.radius * (1.0 + dy.clamp(-120.0, 120.0) * 0.0012)).clamp(2.8, 9.0);
+        self.radius = (self.radius * (1.0 + dy.clamp(-120.0, 120.0) * 0.0012)).clamp(ZOOM.0, ZOOM.1);
     }
 
     pub fn frame(&mut self, dt: f32) {
-        self.update(dt.clamp(0.0, 0.05));
+        let dt = dt.clamp(1e-4, 0.05);
+        (self.dt, self.frames) = (dt, self.frames.wrapping_add(1));
+        self.orbit(dt);
+        self.update(dt);
         self.render();
     }
 }
 
 impl App {
+    /// Size of the fire's own picture against the canvas.
+    fn fire_scale(&self) -> f32 {
+        let s: f32 = if self.w as f32 / self.css_w >= 1.5 { 0.5 } else { 0.75 };
+        s.min((700_000.0 / (self.w * self.h) as f32).sqrt())
+    }
+
     fn pinch_dist(&self) -> f32 {
         if self.pointers.len() < 2 {
             return 0.0;
@@ -1017,7 +879,8 @@ impl App {
         self.poke_t = t;
         self.burst_at = self.time;
         self.burst_offset = Vec3::ZERO;
-        let xs: Vec<f32> = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.x).collect();
+        let across = self.face.r;
+        let xs: Vec<f32> = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.truncate().dot(across)).collect();
         let rng = &mut self.rng;
         self.toss_dur = rng.range(1.2, 1.5);
         self.toss_lift = rng.range(0.17, 0.3);
@@ -1037,7 +900,7 @@ impl App {
 
         for f in self.food.iter_mut().filter(|f| f.state == FState::Pan) {
             f.drop = false;
-            f.delay = rng.range(0.04, 0.28);
+            f.delay = WINDUP * self.toss_dur + rng.range(0.04, 0.24);
             f.dur = rng.range(0.5, 0.78);
             f.height = if f.is_egg { rng.range(0.45, 0.85) } else { rng.range(0.6, 1.15) };
             let a = rng.range(0.0, TAU);
@@ -1065,25 +928,22 @@ impl App {
             f.drop = true;
             f.arm = arm;
             f.catch_pt = Vec3::new(side * rng.range(1.45, 1.6), rng.range(0.62, 0.78), rng.range(0.95, 1.12));
-            f.delay = rng.range(0.05, 0.12);
+            f.delay = WINDUP * self.toss_dur + rng.range(0.05, 0.12);
             f.dur = rng.range(0.74, 0.9);
             f.height = rng.range(0.4, 0.7);
             self.arms[arm].item = Some(k);
             self.arms[arm].reach_at = t + f.delay + f.dur - REACH_T;
         }
 
-        // face: surprised in the air, then either a snack or a dizzy/confused landing
-        self.set_expr(3);
+        // he takes a breath and burns hot, gapes while it's in the air, then has an opinion about the landing
+        self.set_mood(Mood::Effort);
         if drops.is_empty() {
-            self.next_expr = t + 1.3;
-            let repeat = self.rng.next() < 0.35;
-            let reaction = match (self.last_reaction, repeat) {
-                (2, false) | (1, true) => 1,
-                (1, false) | (2, true) => 2,
-                _ => if self.rng.next() < 0.5 { 2 } else { 1 },
-            };
+            self.next_expr = t + self.toss_dur * 0.86;
+            let choices: Vec<Mood> = [Mood::Smug, Mood::Dizzy, Mood::Confused, Mood::Ouch].into_iter().filter(|&m| m != self.last_reaction).collect();
+            let reaction = choices[(self.rng.next() * choices.len() as f32) as usize % choices.len()];
             self.last_reaction = reaction;
-            self.after_flip = vec![(reaction, self.rng.range(3.0, 4.2))];
+            let stay = if reaction == Mood::Ouch { self.rng.range(1.3, 1.8) } else { self.rng.range(2.6, 3.8) };
+            self.after_flip = vec![(reaction, stay)];
         } else {
             self.snack_on = true;
             self.chomp_t = -99.0;
@@ -1098,15 +958,19 @@ impl App {
     fn held_pose(&self, k: usize, mouth: Vec3) -> (Vec3, Quat, f32) {
         let f = &self.food[k];
         let arm = &self.arms[f.arm];
-        let x = -FACE_F;
-        let y = (Vec3::Y - x * Vec3::Y.dot(x)).normalize();
-        let feed_rot = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)));
+        // turned end-on to the mouth, so it goes in from the side where the hand is
+        let x = (mouth - self.face.f * 0.10 - arm.hand).normalize_or(-self.face.f);
+        let y = (Vec3::Y - x * Vec3::Y.dot(x)).normalize_or(self.face.u);
+        // either end will do, so it takes whichever is the shorter turn and never swings up past his eye
+        let end = if (f.hold_rot * Vec3::X).dot(self.face.r) * arm.side > 0.0 { -x } else { x };
+        let feed_rot = Quat::from_mat3(&Mat3::from_cols(end, y, end.cross(y)));
         let u = ((self.clock - arm.t0) / arm.dur).clamp(0.0, 1.0);
-        let grip_at = arm.hand + arm.d * 0.17 + Vec3::Y * 0.02;
+        let open = arm.hand + arm.d * 0.17 + Vec3::Y * 0.02;
+        let offered = arm.hand + x * 0.20 + Vec3::Y * 0.02;
         match arm.phase {
-            APhase::Carry => (grip_at, f.hold_rot.slerp(feed_rot, ease_io(u)), 1.0),
-            APhase::Feed => (mouth + FACE_F * (0.16 - 0.8 * ease_io(u)), feed_rot, 1.0 - 0.15 * u),
-            _ => (grip_at, f.hold_rot, 1.0),
+            APhase::Carry => (open.lerp(offered, ease_io(u)), f.hold_rot.slerp(feed_rot, ease_io(u)), 1.0 - 0.18 * u),
+            APhase::Feed => (offered.lerp(mouth + x * 0.12, ease_io(u)), feed_rot, 0.82 * (1.0 - 0.85 * u * u * u)),
+            _ => (open, f.hold_rot, 1.0),
         }
     }
 
@@ -1115,25 +979,28 @@ impl App {
         self.arms.iter().filter_map(|a| a.item).map(|k| self.nodes[self.food[k].node].world.w_axis.truncate()).next()
     }
 
-    fn gaze_at(&self, p: Vec3) -> (Vec2, Vec2) {
-        let body = &self.nodes[self.i_body];
-        let ql = (p - body.world.transform_point3(Vec3::ZERO)) / (body.s / body.bs);
-        let fq = Vec2::new(ql.x, ql.dot(FACE_U));
-        ((fq - EYE_L).normalize_or_zero() * 0.03, (fq - EYE_R).normalize_or_zero() * 0.03)
+    /// Where the irises go to look at a point in the world.
+    fn gaze_at(&self, p: Vec3) -> Vec2 {
+        let d = p - self.face.o;
+        Vec2::new(d.dot(self.face.r), d.dot(self.face.u)).normalize_or_zero() * Vec2::new(0.044, 0.056)
     }
 
     /// Advance both flame arms through reach -> grab -> carry -> feed -> retract.
     fn step_arms(&mut self, t: f32, mouth: Vec3, body_c: Vec3, squash: Vec3) {
+        let front = self.face.f;
+        let turn = Quat::from_rotation_y(self.head);
         for a in 0..2 {
             let other = self.arms[1 - a].phase;
             let other_has_item = self.arms[1 - a].item.is_some();
             let side = self.arms[a].side;
-            let shoulder = body_c + Vec3::new(side * 0.9, -0.05, 0.34) * squash;
-            let rest = body_c + Vec3::new(side * 1.0, -0.12, 0.5) * squash;
-            let mouth_front = mouth + FACE_F * 0.26 + Vec3::new(side * 0.06, 0.0, 0.0);
+            // rooted well inside him, so there is no seam where the arm leaves his side
+            let shoulder = body_c + turn * (Vec3::new(side * 0.84, -0.12, 0.20) * squash);
+            let rest = body_c + turn * (Vec3::new(side * 0.92, -0.05, 0.34) * squash);
+            // he is fed from the side: the hand stops short of the corner of his mouth
+            let beside = mouth + front * 0.10 + turn * Vec3::new(side * 0.52, -0.08, 0.0);
             let item = self.arms[a].item;
             let held = item.map(|k| self.food[k].state == FState::Held).unwrap_or(false);
-            let catch = item.map(|k| self.food[k].catch_pt).unwrap_or(rest);
+            let catch = item.map(|k| turn * self.food[k].catch_pt).unwrap_or(rest);
             let arm = &mut self.arms[a];
             let u = ((t - arm.t0) / arm.dur).clamp(0.0, 1.0);
             match arm.phase {
@@ -1146,7 +1013,7 @@ impl App {
                     }
                 }
                 APhase::Reach => {
-                    arm.hand = arm.from.lerp(arm.to, ease_out(u));
+                    arm.hand = arm.from.lerp(catch, ease_out(u));
                     arm.ext = smooth(0.0, 0.35, u);
                     arm.grip = 0.0;
                     if u >= 1.0 && held {
@@ -1155,20 +1022,20 @@ impl App {
                     }
                 }
                 APhase::Wait => {
-                    arm.hand = arm.to + Vec3::Y * 0.015 * ((t - arm.t0) * 9.0).sin();
+                    arm.hand = catch + Vec3::Y * 0.015 * ((t - arm.t0) * 9.0).sin();
                     arm.ext = 1.0;
                     arm.grip = ((t - arm.t0) / 0.14).min(1.0);
                     let mouth_busy = matches!(other, APhase::Carry | APhase::Feed) || (a == 1 && other == APhase::Wait);
                     if t - arm.t0 > 0.18 && !mouth_busy {
-                        arm.go(APhase::Carry, t, CARRY_T, mouth_front);
+                        arm.go(APhase::Carry, t, CARRY_T, beside);
                     }
                 }
                 APhase::Carry => {
-                    arm.hand = arm.from.lerp(arm.to, ease_io(u)) + Vec3::Y * 0.14 * (PI * u).sin();
+                    arm.hand = arm.from.lerp(arm.to, ease_io(u)) + turn * Vec3::new(side * 0.14, -0.20, 0.06) * (PI * u).sin();   // down and round, clear of his eyes
                     arm.ext = 1.0;
                     arm.grip = 1.0;
                     if u >= 1.0 {
-                        arm.go(APhase::Feed, t, FEED_T, mouth + FACE_F * 0.05);
+                        arm.go(APhase::Feed, t, FEED_T, beside.lerp(mouth, 0.22));
                     }
                 }
                 APhase::Feed => {
@@ -1186,8 +1053,9 @@ impl App {
                             // CHOMP
                             self.chomp_t = t;
                             self.chew_until = t + CHEW_T;
-                            self.fx.crumbs(mouth + FACE_F * 0.06, FACE_F, 10);
-                            self.fx.sparks(mouth + FACE_F * 0.05, 10, 1.1);
+                            self.pop.1 -= 2.6;
+                            self.fx.crumbs(mouth + front * 0.06, front, 10);
+                            self.fx.sparks(mouth + front * 0.05, 10, 1.1);
                         }
                     }
                 }
@@ -1200,41 +1068,60 @@ impl App {
                     }
                 }
             }
-            // pose for the shader: shoulder -> elbow bulge -> hand, plus a frame for the fingers
+            // Pose for the shader: shoulder, elbow, hand, plus a frame for the fingers. As the hand comes in to feed
+            // him the elbow swings out and down, so the arm hooks round his cheek and never crosses his face.
             arm.s = shoulder;
-            arm.c = (shoulder + arm.hand) * 0.5 + Vec3::new(side * 0.32, 0.18, 0.08);
-            let fore = (arm.hand - bez(arm.s, arm.c, arm.hand, 0.8)).normalize_or(Vec3::new(side, 0.0, 0.0));
+            let out = (turn.inverse() * (arm.hand - body_c)).x * side;
+            let hook = 1.0 - smooth(0.70, 1.30, out);
+            arm.c = (shoulder + arm.hand) * 0.5 + turn * Vec3::new(side * (0.30 + 0.62 * hook), 0.16 - 0.34 * hook, 0.08 + 0.16 * hook);
+            let fore = (arm.hand - bez(arm.s, arm.c, arm.hand, 0.8)).normalize_or(turn * Vec3::new(side, 0.0, 0.0));
             arm.d = fore;
             arm.p = fore.cross(Vec3::Y).normalize_or(Vec3::Z);
             arm.q = arm.p.cross(fore).normalize_or(Vec3::Y);
         }
     }
 
-    /// Where the painted mouth sits on the flame body, in world space (the snack's target).
-    fn mouth_world(&self) -> Vec3 {
-        let body = &self.nodes[self.i_body];
-        let squash = body.s / body.bs;
-        let a = Vec3::X * MOUTH.x + FACE_U * MOUTH.y;
-        let (fr, ar) = (FACE_F / BODY_RAD, a / BODY_RAD);
-        let (qa, qb, qc) = (fr.dot(fr), 2.0 * ar.dot(fr), ar.dot(ar) - 1.0);
-        let sdist = (-qb + (qb * qb - 4.0 * qa * qc).max(0.0).sqrt()) / (2.0 * qa);
-        body.world.transform_point3(Vec3::ZERO) + (a + FACE_F * (sdist + 0.03)) * squash
+    fn turned(&self) -> Quat {
+        Quat::from_rotation_y(self.head)
     }
 
-    fn set_expr(&mut self, kind: u8) {
-        self.expr_kind = kind;
+    /// Lay the face on the front of the body.
+    fn place_face(&mut self) {
+        let body = &self.nodes[self.i_body];
+        let (c, squash) = (body.world.transform_point3(Vec3::ZERO), body.s / body.bs);
+        let aim = Vec2::new(self.head.sin(), self.head.cos());
+        let out = |tip: f32| Vec3::new(aim.x * tip.cos(), tip.sin(), aim.y * tip.cos());
+        // the skin faces a little above level; the plane it's drawn on tips further, toward the eye
+        const TIP: f32 = 0.255;
+        let on = out(TIP);
+        let rad = BODY_RAD * squash;
+        let local = Vec3::new(0.0, on.y, TIP.cos()) / rad;
+        let f = out((std::f32::consts::FRAC_PI_2 - self.phi).clamp(0.10, 0.80) * 0.85);
+        let r = Vec3::new(aim.y, 0.0, -aim.x);
+        self.face = FacePlane { r, u: f.cross(r), f, o: c + on / local.length(), aim };
+    }
+
+    /// Where the painted mouth sits on the flame body, in world space (the snack's target).
+    fn mouth_world(&self) -> Vec3 {
+        self.face.o + self.face.u * LIPS.y * FACE_SIZE + self.face.f * 0.02
+    }
+
+    /// Change expression. A comic face pops: the body jumps a little with it.
+    fn set_mood(&mut self, mood: Mood) {
+        if mood != self.mood {
+            self.pop.1 += match mood {
+                Mood::Surprised => 3.4,
+                Mood::Ouch => -3.0,
+                Mood::Effort => -2.6,
+                Mood::Happy | Mood::Gobble => 1.8,
+                Mood::Sleepy => -0.5,
+                _ => 0.9,
+            };
+        }
+        self.mood = mood;
         let s = if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
         self.dart_side = s;
-        self.expr_goal = match kind {
-            1 => Expr::confused(s, &mut self.rng),
-            2 => Expr::dizzy(),
-            3 => Expr::surprised(),
-            4 => Expr::happy(),
-            5 => Expr::sleepy(),
-            6 => Expr::gobble(),
-            7 => Expr::chew(),
-            _ => Expr::content(),
-        };
+        self.expr_goal = Expr::of(mood, s, &mut self.rng);
     }
 
     fn node(&self, n: &str) -> usize {
@@ -1263,16 +1150,16 @@ impl App {
         let mut rng = Rng(0x2545F491);
 
         // steam columns rising off the food
-        for (i, (x, z, w, h)) in [(-0.28, -0.36, 1.2, 1.8), (0.36, -0.08, 1.1, 1.6), (0.06, 0.28, 1.1, 1.7)]
+        for (i, (x, z, w, h)) in [(-0.34, -0.40, 1.1, 1.7), (0.42, -0.30, 1.0, 1.5)]
             .into_iter()
             .enumerate()
         {
             // start a little above the food so the puffs frame it rather than cover it
-            self.plumes.push(Plume { pos: Vec3::new(x, 0.82, z), w, h, seed: i as f32 * 1.7 + 0.3 });
+            self.plumes.push(Plume { pos: Vec3::new(x, 1.02, z), w, h, seed: i as f32 * 1.7 + 0.3 });
         }
 
-        // sauté: everything that flips (bacon strips and four separate eggs)
-        for n in ["Bacon1", "Bacon2", "Bacon3", "Egg1", "Egg2", "Egg3", "Egg4"] {
+        // sauté: everything that flips (three rashers, three eggs)
+        for n in ["Bacon1", "Bacon2", "Bacon3", "Egg1", "Egg2", "Egg3"] {
             let node = self.node(n);
             self.food.push(Food::new(node, n.starts_with("Egg")));
         }
@@ -1309,46 +1196,23 @@ impl App {
             }
         }
         self.beads = points_mesh(&self.gl, &beads_a, &beads_b);
+        for k in 0..3 {
+            let (e, y) = (self.node(&format!("Egg{}", k + 1)), self.node(&format!("Egg{}_Yolk", k + 1)));
+            let reach = |i: usize| self.nodes[i].mesh.map_or(0.3, |m| self.meshes[m][0].half.x.min(self.meshes[m][0].half.z));
+            let c = oil_inv.transform_point3(self.nodes[e].world.w_axis.truncate());
+            self.eggs[k] = Vec4::new(c.x, c.z, reach(e) * 0.97, 0.0);
+            self.yolks[k] = Vec3::new(self.nodes[y].bt.x, self.nodes[y].bt.z, reach(y));
+        }
+        for k in 0..2 {
+            let i = self.node(&format!("Log{}", k + 1));
+            let half = self.nodes[i].mesh.map_or(Vec3::ONE, |m| self.meshes[m][0].half);
+            let (a, b) = (self.nodes[i].world.transform_point3(-Vec3::X * half.x), self.nodes[i].world.transform_point3(Vec3::X * half.x));
+            self.logs[k] = Vec4::new(a.x, a.z, b.x, b.z);
+            self.log_r[k] = 0.36;
+        }
 
-        if let Some(&gi) = self.names.get("HearthStone") {
-            self.ground_y = self.nodes[gi].world.w_axis.y;
-        }
-        // hearth logs: pith on local x; the footprint runs through the centroid of the cross-section
-        let mut k = 0;
-        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for (ni, n) in asset.nodes.iter().enumerate() {
-            let Some(mi) = n.mesh else { continue };
-            if !n.name.starts_with("HearthLog") {
-                continue;
-            }
-            let pos: Vec<Vec3> = asset.meshes[mi].iter().flat_map(|p| p.pos.iter().map(|&v| Vec3::from(v))).collect();
-            let c = pos.iter().copied().sum::<Vec3>() / pos.len().max(1) as f32;
-            let (x0, x1) = pos.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.x), b.max(v.x)));
-            let rad = pos.iter().fold(0f32, |a, v| a.max(Vec2::new(v.y, v.z).length()));
-            let spread = pos.iter().fold(0f32, |a, v| a.max(Vec2::new(v.y - c.y, v.z - c.z).length()));
-            self.log_params.insert(ni, Vec2::new(k as f32 * 3.7 + 1.3, rad));
-            for v in &pos {
-                let p = self.nodes[ni].world.transform_point3(*v);
-                lo = lo.min(p);
-                hi = hi.max(p);
-            }
-            if k < 2 {
-                let w = self.nodes[ni].world;
-                let a = w.transform_point3(Vec3::new(x0, c.y, c.z));
-                let b = w.transform_point3(Vec3::new(x1, c.y, c.z));
-                self.logs[k] = Vec4::new(a.x, a.z, b.x, b.z);
-                self.log_r[k] = spread * 0.7;
-            }
-            k += 1;
-        }
-        if k > 0 {
-            self.log_h = (hi.y - self.ground_y) * 0.6;
-            // the logs' flat tops make a platform under the spirit; chips land on it
-            let top = hi.y - 0.03;
-            self.fx.floor = [lo.x.abs().min(hi.x.abs()) - 0.1, lo.z.abs().min(hi.z.abs()) - 0.1, top, self.ground_y];
-        } else {
-            self.fx.floor = [0.0, 0.0, self.ground_y, self.ground_y];
-        }
+        // chips settle on the logs, or on the earth past them
+        self.fx.floor = [1.6, 0.95, -0.34, -0.66];
 
         // oil sparks hopping out of the pan (pan-local)
         let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -1372,12 +1236,24 @@ impl App {
 
         // poke burst (world, from the spirit's face)
         let (mut a, mut b) = (Vec::new(), Vec::new());
-        for _ in 0..70 {
+        for _ in 0..54 {
             let ang = rng.range(0.0, TAU);
-            a.extend_from_slice(&[ang.cos() * 0.25, 0.25, 0.75 + ang.sin() * 0.1, 0.0]);
+            a.extend_from_slice(&[ang.cos() * 0.9, 0.45 + rng.range(-0.1, 0.25), 0.35 + ang.sin() * 0.7, 0.0]);
             b.extend_from_slice(&[rng.next(), rng.range(0.5, 2.8), rng.range(0.0, TAU), 0.0]);
         }
         self.burst = points_mesh(&self.gl, &a, &b);
+    }
+
+    /// Coast the camera to rest.
+    fn orbit(&mut self, dt: f32) {
+        let damp = 1.0 - (1.0f32 - 0.12).powf(dt * 60.0);
+        if self.d_theta.abs() + self.d_phi.abs() < 1e-4 {
+            (self.d_theta, self.d_phi) = (0.0, 0.0); // settled
+        }
+        self.theta += self.d_theta * damp;
+        self.phi = (self.phi + self.d_phi * damp).clamp(PHI.0, PHI.1);
+        self.d_theta *= 1.0 - damp;
+        self.d_phi *= 1.0 - damp;
     }
 
     fn update(&mut self, dt: f32) {
@@ -1385,24 +1261,14 @@ impl App {
         self.time += if self.reduced { dt * 0.35 } else { dt };
         let (t, tt) = (self.clock, self.time);
 
-        // The char creeps outward in steps: a small scorch at first, ten stages between, fully burned
-        // in about a minute after the page opens. Each step eases in over a second and a half.
-        let step = CHAR_SECS / CHAR_STEPS;
-        let k = (t / step).floor().min(CHAR_STEPS);
-        let level = if k < 1.0 { 0.0 } else { k - 1.0 + smooth(0.0, 1.5, t - k * step) };
-        self.burn = (level / CHAR_STEPS).min(1.0);
+        // he follows you round the fire, a beat late
+        let away = self.theta - self.head;
+        self.head += away * (1.0 - (-3.2 * dt).exp());
+        self.head = self.head.clamp(self.theta - 0.55, self.theta + 0.55);
 
-        // orbit damping
-        let damp = 1.0 - (1.0f32 - 0.12).powf(dt * 60.0);
-        self.theta += self.d_theta * damp;
-        self.phi = (self.phi + self.d_phi * damp).clamp(0.22, 1.38);
-        self.d_theta *= 1.0 - damp;
-        self.d_phi *= 1.0 - damp;
-
-        // poke: flare + happy face
+        // poke: flare
         let pk = t - self.poke_t;
         self.flare = if (0.0..1.6).contains(&pk) { (pk / 1.6 * PI).sin() * (1.0 - pk / 1.6 * 0.4) } else { 0.0 };
-        self.happy = 0.0;
 
         // snack choreography that drives the body: CHOMP, big chews, a gulp
         let ct = t - self.chomp_t;
@@ -1410,7 +1276,7 @@ impl App {
         let jaw = if snack_active && ct > 0.14 && ct < CHEW_T - 0.5 { ((ct - 0.14) * TAU * 1.9).sin().max(0.0).powf(0.7) } else { 0.0 };
         let chomp_imp = if snack_active && ct < 0.25 { 1.0 - ct / 0.25 } else { 0.0 };
         let gulp = if snack_active && ct > CHEW_T - 0.5 && ct < CHEW_T { ((ct - (CHEW_T - 0.5)) / 0.5 * PI).sin() } else { 0.0 };
-        self.flare = self.flare.max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp);
+        self.flare = self.flare.max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp).max(0.75 * self.expr.heat);
 
         // breathing (+ dizzy wobble, chewing, and a lean toward whichever hand is busy)
         let br = (tt * 2.1).sin();
@@ -1427,14 +1293,27 @@ impl App {
             + Vec3::Y * (0.018 * br + self.flare * 0.04)
             + Vec3::X * (0.03 * (t * 2.3).sin() * self.dizzy_amt)
             + self.lean;
+        // squash and stretch on a spring, kicked by every change of expression
+        {
+            let (x, v) = self.pop;
+            let v = (v - x * 210.0 * dt) * (-9.0 * dt).exp();
+            self.pop = ((x + v * dt).clamp(-0.20, 0.20), v);
+        }
+        // he crouches with the pan as it dips, then shoves it up
+        let shove = {
+            let su = (t - self.saute_t) / self.toss_dur;
+            if (0.0..WINDUP).contains(&su) { -0.13 * (PI * su / WINDUP).sin() } else if (WINDUP..0.42).contains(&su) { 0.13 * (PI * (su - WINDUP) / (0.42 - WINDUP)).sin() } else { 0.0 }
+        };
+        let y = self.pop.0 + shove;
         let bb = self.i_body;
         let bs = self.nodes[bb].bs;
         self.nodes[bb].s = bs
             * Vec3::new(
-                1.0 - 0.015 * br + 0.03 * self.flare + 0.035 * wob + 0.06 * jaw + 0.08 * chomp_imp - 0.03 * gulp,
-                1.0 + 0.05 * br + 0.06 * self.flare - 0.035 * wob - 0.09 * jaw - 0.14 * chomp_imp + 0.1 * gulp,
-                1.0 - 0.012 * br,
+                1.0 - 0.012 * br + 0.02 * self.flare + 0.030 * wob + 0.05 * jaw + 0.07 * chomp_imp - 0.03 * gulp - 0.55 * y,
+                1.0 + 0.030 * br + 0.04 * self.flare - 0.030 * wob - 0.07 * jaw - 0.11 * chomp_imp + 0.08 * gulp + y,
+                1.0 - 0.010 * br - 0.30 * y,
             );
+        self.burn = (self.burn + dt / 70.0).min(1.0);
 
         // blinks (sometimes twice)
         if t > self.next_blink && self.blink_t < 0.0 {
@@ -1458,12 +1337,13 @@ impl App {
 
         // gaze: follows the pointer when it moves, otherwise glances about (the default look is off to the left)
         if t - self.pointer_seen < 2.5 {
-            self.gaze_target = Vec2::new(self.pointer_ndc.x * 0.03, self.pointer_ndc.y * 0.02);
+            self.gaze_target = Vec2::new(self.pointer_ndc.x * 0.044, self.pointer_ndc.y * 0.046);
         } else if t > self.next_glance {
-            let opts = [(-0.014, 0.006), (-0.014, 0.006), (0.0, 0.0), (0.016, 0.008), (-0.02, 0.016), (0.01, -0.01)];
+            // mostly at you, often up at the pan
+            let opts = [(0.0, 0.0), (0.0, 0.0), (-0.022, 0.046), (0.024, 0.046), (0.036, 0.004), (-0.036, 0.006), (0.018, -0.024)];
             let o = opts[(self.rng.next() * opts.len() as f32) as usize % opts.len()];
             self.gaze_target = Vec2::new(o.0, o.1);
-            self.next_glance = t + self.rng.range(1.2, 3.2);
+            self.next_glance = t + self.rng.range(1.1, 2.8);
         }
         let g = 1.0 - 0.0015f32.powf(dt);
         self.gaze = self.gaze.lerp(self.gaze_target, g);
@@ -1475,8 +1355,9 @@ impl App {
         }
         let mk = t - self.mumble_t;
         self.mumble = if (0.0..1.3).contains(&mk) { (mk / 1.3 * PI).sin() } else { 0.0 };
-        self.mumble_phase += dt * (1.2 + 9.0 * self.mumble + 6.0 * self.expr.zig);
+        self.mumble_phase += dt * (1.2 + 9.0 * self.mumble + 4.0 * self.expr.wave);
 
+        self.place_face();
         // ---- faces: snack sequence first, then the random idle moods
         let mouth = self.mouth_world();
         if self.snack_on {
@@ -1484,13 +1365,13 @@ impl App {
             if self.chomp_t > self.saute_t {
                 if t >= self.chew_until {
                     self.snack_on = false;
-                    self.set_expr(4);
-                    self.next_expr = t + 1.6;
-                } else if self.expr_kind != 7 {
-                    self.set_expr(7);
+                    self.set_mood(Mood::Happy);
+                    self.next_expr = t + 1.8;
+                } else if self.mood != Mood::Chew {
+                    self.set_mood(Mood::Chew);
                 }
-            } else if busy && self.expr_kind != 6 {
-                self.set_expr(6);
+            } else if busy && self.mood != Mood::Gobble {
+                self.set_mood(Mood::Gobble);
             }
         }
         if t > self.next_expr && !self.snack_on && !self.refill_on {
@@ -1498,69 +1379,88 @@ impl App {
                 Some(next) => next,
                 None => {
                     let r = self.rng.next();
-                    let k = if r < 0.5 { 0 } else if r < 0.7 { 4 } else if r < 0.88 { 5 } else { 3 };
-                    let k = if k == self.expr_kind && k != 0 { 0 } else { k };
-                    (k, if k == 0 { self.rng.range(3.0, 6.0) } else { self.rng.range(2.4, 4.2) })
+                    let next = [(0.40, Mood::Content), (0.60, Mood::Hungry), (0.76, Mood::Smug), (0.88, Mood::Happy), (1.01, Mood::Sleepy)]
+                        .into_iter()
+                        .find(|&(p, _)| r < p)
+                        .map_or(Mood::Content, |(_, m)| m);
+                    let next = if next == self.mood { Mood::Content } else { next };
+                    (next, if next == Mood::Sleepy { self.rng.range(4.5, 6.5) } else { self.rng.range(2.4, 4.4) })
                 }
             };
-            self.set_expr(kind);
+            self.set_mood(kind);
             self.next_expr = t + dur;
         }
+        if self.mood == Mood::Effort && self.tossing && t - self.saute_t > WINDUP * self.toss_dur + 0.05 {
+            self.set_mood(Mood::Surprised);
+        }
         let mut goal = self.expr_goal;
-        match self.expr_kind {
-            1 => {
-                // confused: pupils dart from side to side
+        match self.mood {
+            Mood::Confused => {
+                // pupils dart from side to side
                 if t > self.dart_t {
                     self.dart_side = -self.dart_side;
                     self.dart_t = t + self.rng.range(0.55, 1.2);
                 }
-                goal.gaze_l = Vec2::new(0.02 * self.dart_side, 0.018);
-                goal.gaze_r = goal.gaze_l;
+                goal.gaze = Vec2::new(0.034 * self.dart_side, 0.024);
             }
-            2 => goal.tilt = 0.24 * (t * 2.3).sin(),
-            6 => {
-                // eyes locked on the food as the hand brings it in
+            Mood::Dizzy => goal.tilt = 0.20 * (t * 2.3).sin(),
+            Mood::Sleepy => goal.tilt += 0.05 * (t * 1.1).sin(),
+            Mood::Gobble => {
+                // locked on the food as the hand brings it in
                 if let Some(p) = self.tracked_food() {
-                    let (gl, gr) = self.gaze_at(p);
-                    goal.gaze_l = gl;
-                    goal.gaze_r = gr;
+                    goal.gaze = self.gaze_at(p);
                 }
             }
-            7 => {}
-            _ => {
-                let gz = if self.refill_on { Vec2::new(0.0, 0.026) } else { self.gaze };
-                goal.gaze_l = gz;
-                goal.gaze_r = gz;
+            Mood::Surprised => {
+                // his head follows whatever is highest in the air
+                let top = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.truncate()).max_by(|a, b| a.y.total_cmp(&b.y));
+                if let Some(p) = top {
+                    goal.gaze = self.gaze_at(p);
+                }
             }
+            Mood::Content => goal.gaze = self.gaze,
+            _ => {}
         }
-        let k = 1.0 - 0.002f32.powf(dt);
+        // two drawings from one expression to the next, no more
+        let k = 1.0 - 0.0002f32.powf(dt);
         self.expr = self.expr.lerp(&goal, k);
-        if self.expr_kind == 7 {
-            // big, readable chews: the jaw drives the mouth directly
-            self.expr.open = 0.04 + 0.85 * jaw;
-            self.expr.mouth_w = 0.9 + 0.22 * jaw;
-            self.expr.mouth_tilt = 0.14 * (ct * TAU * 0.95).sin();
-            self.expr.happy = 1.0;
+        // the comic eyes don't melt: they're either on the cel or not
+        for (now, want) in [(&mut self.expr.arc, goal.arc), (&mut self.expr.spiral, goal.spiral), (&mut self.expr.shock, goal.shock), (&mut self.expr.squeeze, goal.squeeze)] {
+            *now = want;
         }
-        self.dizzy_amt = self.expr.spiral;
+        if self.mood == Mood::Chew {
+            // big, readable chews: the mouthful rolls from cheek to cheek
+            let roll = (ct * TAU * 0.95).sin();
+            self.expr.gape = 0.03 + 0.55 * jaw;
+            self.expr.wide = 0.62 + 0.24 * jaw;
+            self.expr.skew = 0.8 * roll;
+            self.expr.puff = Vec2::new(0.55 - 0.45 * roll, 0.55 + 0.45 * roll) * (1.0 - 0.35 * jaw);
+        }
+        self.dizzy_amt += (self.expr.spiral - self.dizzy_amt) * k;
         self.spin += dt * 7.0 * (0.3 + self.dizzy_amt);
-        self.face_off = Vec2::new(0.025 * (t * 2.3 + 1.2).sin(), 0.012 * (t * 4.6).sin()) * self.dizzy_amt + Vec2::new(0.0, -0.022 * jaw);
+        // the features slide a little the way he looks, as if the head turned
+        self.face_off = Vec2::new(0.025 * (t * 2.3 + 1.2).sin(), 0.012 * (t * 4.6).sin()) * self.dizzy_amt + self.expr.gaze * Vec2::new(0.75, 0.55) + Vec2::new(0.0, -0.016 * jaw);
         if jaw >= 0.85 && self.last_jaw < 0.85 {
-            self.fx.crumbs(mouth + FACE_F * 0.06, FACE_F, 6);
+            self.fx.crumbs(mouth + self.face.f * 0.06, self.face.f, 6);
         }
         self.last_jaw = jaw;
         if gulp > 0.0 && !self.gulp_fired {
             self.gulp_fired = true;
-            let top = self.nodes[self.i_body].world.transform_point3(Vec3::ZERO) + Vec3::new(0.0, 0.42, 0.55);
+            let top = self.nodes[self.i_body].world.transform_point3(Vec3::ZERO) + self.face.f * 0.7 + Vec3::Y * 0.30;
             self.fx.sparks(top, 18, 1.6);
         }
 
-        self.flicker = 1.0 + 0.08 * (tt * 13.0).sin() + 0.06 * (tt * 5.3 + 1.0).sin() + 0.5 * self.flare;
+        // fire never keeps time: slow gusts, a flutter a few times a second, and a shiver on top
+        let wander = |f: f32, g: f32| (tt * f + 1.9 * (tt * g + f).sin()).sin();
+        self.gust = 1.0 + 0.13 * wander(1.7, 0.61) + 0.09 * wander(5.3, 1.9);
+        self.flicker = 1.0 + 0.55 * (self.gust - 1.0) + 0.055 * wander(14.9, 4.1) + 0.035 * wander(31.0, 9.7) + 0.5 * self.flare;
 
         // ---- sauté toss (every flip rolls its own strength, timing and item flights)
         let tf = t - self.saute_t;
         let su = tf / self.toss_dur;
         self.tossing = (0.0..1.0).contains(&su);
+        let hit = tf - self.toss_dur * 0.85;
+        self.bang = if (0.0..1.3).contains(&hit) { (1.0 - hit / 1.3).powi(2) } else { 0.0 };
         self.boost = if (0.8..2.6).contains(&su) { 1.0 - (su - 0.8) / 1.8 } else { 0.0 };
         let pan = self.i_pan;
         let handle = Vec3::new(-0.94, 0.0, 0.34);
@@ -1569,8 +1469,11 @@ impl App {
             let (lift, tilt, push) = (self.toss_lift, self.toss_tilt, self.toss_push);
             let n = &mut self.nodes[pan];
             if self.tossing {
+                // a dip to wind up, then the snap
+                let dip = if su < WINDUP { (PI * su / WINDUP).sin() * 0.075 } else { 0.0 };
+                let su = ((su - WINDUP) / (1.0 - WINDUP)).max(0.0);
                 let damp = 1.0 - su;
-                n.t = n.bt - handle * push * (TAU * su).sin() * damp + Vec3::Y * lift * (PI * su).sin() * (1.0 - 0.3 * su);
+                n.t = n.bt - Vec3::Y * dip - handle * push * (TAU * su).sin() * damp + Vec3::Y * lift * (PI * su).sin() * (1.0 - 0.3 * su);
                 n.r = Quat::from_axis_angle(axis, tilt * (TAU * su).sin() * damp) * n.br;
             } else {
                 n.t = n.bt;
@@ -1579,6 +1482,21 @@ impl App {
         }
         let pan_w = Mat4::from_scale_rotation_translation(self.nodes[pan].s, self.nodes[pan].r, self.nodes[pan].t);
         let pan_inv = pan_w.inverse();
+        {
+            // yolks lag behind the iron, then wobble to rest
+            let was = self.nodes[pan].world.w_axis.truncate();
+            let v = (self.nodes[pan].t - was) / dt;
+            let push = (v - self.pan_v).clamp_length_max(6.0);
+            self.pan_v = v;
+            let on = self.nodes[self.i_pan].r * Vec3::X;
+            for k in 0..3 {
+                let (x, vel) = self.wob[k];
+                let idle = Vec2::new((tt * 5.1 + k as f32 * 2.0).sin(), (tt * 4.3 + k as f32).cos()) * 0.10;
+                let kick = Vec2::new(push.x + on.y * 1.2, push.z + push.y * 0.35 * if k == 1 { -1.0 } else { 1.0 }) * -0.16;
+                let vel = (vel + kick + (idle - x * 260.0) * dt) * (-5.5 * dt).exp();
+                self.wob[k] = ((x + vel * dt).clamp_length_max(0.055), vel);
+            }
+        }
         let pan_r = self.nodes[pan].r;
         let body_c = self.nodes[self.i_body].world.transform_point3(Vec3::ZERO);
         let squash = self.nodes[self.i_body].s / self.nodes[self.i_body].bs;
@@ -1635,6 +1553,9 @@ impl App {
                         food.state = FState::Pan;
                         food.land_t = t;
                         food.cracked = food.is_egg;
+                        if food.is_egg && k >= 3 {
+                            self.wob[k - 3].1 += Vec2::new(0.9, -0.6);
+                        }
                         if food.is_egg {
                             self.fx.shell_bits(at);
                             self.fx.splash(at, 10);
@@ -1648,9 +1569,9 @@ impl App {
                         // flung off the pan toward a waiting flame hand
                         let v = kk.min(1.0);
                         let p0 = pan_w.transform_point3(bt);
-                        let ctrl = (p0 + f.catch_pt) * 0.5 + Vec3::Y * (f.height + 0.35);
+                        let ctrl = (p0 + (self.turned() * f.catch_pt)) * 0.5 + Vec3::Y * (f.height + 0.35);
                         let wr = pan_r * br * Quat::from_axis_angle(f.axis, f.turns * ease_io(v));
-                        world = Some((bez(p0, ctrl, f.catch_pt, v), wr, bs));
+                        world = Some((bez(p0, ctrl, self.turned() * f.catch_pt, v), wr, bs));
                         if v >= 1.0 {
                             let food = &mut self.food[k];
                             food.state = FState::Held;
@@ -1723,7 +1644,7 @@ impl App {
                 f.cracked = false;
                 f.drop = false;
             }
-            self.set_expr(3);
+            self.set_mood(Mood::Surprised);
             self.next_expr = t + 99.0;
             self.after_flip.clear();
         }
@@ -1732,40 +1653,70 @@ impl App {
             && t > self.food.iter().map(|f| f.land_t).fold(0.0f32, f32::max) + 0.7
         {
             self.refill_on = false;
-            self.set_expr(4);
+            self.set_mood(Mood::Happy);
             self.next_expr = t + 1.8;
         }
-        // yolks jiggle
-        for i in 1..=4 {
-            if let Some(&yi) = self.names.get(&format!("Egg{i}_Yolk")) {
-                let j = (tt * 6.3 + i as f32 * 1.7).sin() * 0.03 * (1.0 + 2.0 * self.boost);
-                let bs = self.nodes[yi].bs;
-                self.nodes[yi].s = bs * Vec3::new(1.0 - j * 0.5, 1.0 + j, 1.0 - j * 0.5);
+        let before: Vec<Vec3> = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.truncate()).collect();
+        self.update_world();
+        self.smears.clear();
+        for (f, p0) in self.food.iter().zip(before) {
+            let flying = match f.state {
+                FState::Falling => true,
+                FState::Pan => f.drop || (tf > f.delay && tf < f.delay + f.dur),
+                _ => false,
+            };
+            let trail = (self.nodes[f.node].world.w_axis.truncate() - p0) * (0.8 / 24.0 / dt);
+            if flying && self.nodes[f.node].s != Vec3::ZERO && (0.03..0.6).contains(&trail.length()) {
+                self.smears.insert(f.node, trail.clamp_length_max(if f.is_egg { 0.055 } else { 0.13 }));
             }
         }
-        self.update_world();
+        self.place_face();
+    }
+
+    /// The smear on a node: its own, or the one of the egg white its yolk rides on.
+    fn smear(&self, ni: usize) -> Vec3 {
+        let up = self.nodes[ni].parent.and_then(|p| self.smears.get(&p));
+        self.smears.get(&ni).or(up).copied().unwrap_or(Vec3::ZERO)
     }
 
     fn camera(&self) -> (Mat4, Mat4, Vec3) {
         let eye = self.target
             + self.radius * Vec3::new(self.phi.sin() * self.theta.sin(), self.phi.cos(), self.phi.sin() * self.theta.cos());
         let view = Mat4::look_at_rh(eye, self.target, Vec3::Y);
-        let proj = Mat4::perspective_rh_gl(self.fov, self.w as f32 / self.h as f32, 0.05, 60.0);
+        let proj = Mat4::perspective_rh_gl(self.fov, self.w as f32 / self.h as f32, NEAR_FAR.x, NEAR_FAR.y);
         (view, proj, eye)
     }
 
     fn lights(&self, u: &gfx::U, cam: Vec3) {
-        let fire = srgb(0xff7a2a) * 1.35 * self.flicker.min(1.25);
-        u.v3("uKeyDir", Vec3::new(-0.45, 1.0, 0.5).normalize())
-            .v3("uKeyCol", srgb(0xfff1df) * 0.86)
-            .v3("uAmbTop", srgb(0x8f8078) * 0.42)
-            .v3("uAmbBot", srgb(0x6a4030) * 0.45)
-            .v3("uFirePos", Vec3::new(0.0, 0.12, 0.35))
-            .v3("uFireCol", fire)
-            .f("uFireRange", 3.6)
-            .v3("uCam", cam)
-            .v3("uFogCol", srgb(0x3b2a20))
-            .v2("uFog", Vec2::new(6.5, 15.0));
+        u.i("uShadow", 4)
+            .i("uPaint", 5)
+            .m4("uShadowM", &light::shadow_matrix())
+            .v3("uKeyDir", key_dir())
+            .v3("uFirePos", Vec3::new(0.0, 0.22, 0.12))
+            .f("uFire", self.flicker.clamp(0.8, 1.35))
+            .f("uTime", self.time)
+            .v3("uCam", cam);
+    }
+
+    /// Which way each mesh flexes: rashers sizzle, yolks and whites slosh.
+    fn deform(&self, ni: usize, kind: Kind, half: Vec3) -> (Vec4, Vec2) {
+        let owner = |n: usize| (0..3).find(|k| self.names.get(&format!("Egg{}", k + 1)) == Some(&n));
+        match kind {
+            Kind::Bacon(_) => {
+                let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
+                let curl = 0.5 + 0.5 * (self.time * 1.6 + ph).sin();
+                (Vec4::new(1.0, half.x, curl * (1.0 + self.boost), ph), Vec2::ZERO)
+            }
+            Kind::Yolk | Kind::Egg(_) => {
+                let k = if let Kind::Egg(k) = kind { Some(k) } else { self.nodes[ni].parent.and_then(owner) };
+                // the spring runs in world space; the mesh is turned with its egg
+                let w = k.map_or(Vec2::ZERO, |k| self.wob[k].0);
+                let l = self.nodes[ni].world.inverse().transform_vector3(Vec3::new(w.x, 0.0, w.y));
+                let share = if kind == Kind::Yolk { 1.0 } else { 0.22 };
+                (Vec4::new(2.0, half.y, 0.0, 0.0), Vec2::new(l.x, l.z) * share)
+            }
+            _ => (Vec4::ZERO, Vec2::ZERO),
+        }
     }
 
     fn render(&mut self) {
@@ -1778,9 +1729,23 @@ impl App {
         let dpr = self.w as f32 / self.css_w;
         let tt = self.time;
 
+        // ---- the key light's shadow map
+        self.light.cast(gl, |u| {
+            for &ni in &self.order {
+                let Some(mi) = self.nodes[ni].mesh else { continue };
+                u.m4("uModel", &self.nodes[ni].world);
+                for prim in &self.meshes[mi] {
+                    if !matches!(prim.kind, Kind::Shell | Kind::Ground | Kind::Oil) {
+                        prim.mesh.draw(gl, GL::TRIANGLES);
+                    }
+                }
+            }
+        });
+        self.light.bind(gl);
+
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.msaa.fb));
         gl.viewport(0, 0, self.w, self.h);
-        let bg = srgb(0x3b2a20);
+        let bg = srgb(NIGHT);
         gl.depth_mask(true);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[bg.x, bg.y, bg.z, 1.0]);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 1, &[0.0, 0.0, 0.0, 0.0]);
@@ -1791,123 +1756,66 @@ impl App {
         gl.enable(GL::CULL_FACE);
         gl.cull_face(GL::BACK);
 
-        // ---- opaque pass
+        // ---- opaque cels
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].mesh else { continue };
             let model = self.nodes[ni].world;
             let nrm = Mat3::from_mat4(model).inverse().transpose();
             for prim in &self.meshes[mi] {
+                let prog = match prim.kind {
+                    Kind::Shell => continue,
+                    Kind::Iron => &self.p.iron,
+                    Kind::Oil => &self.p.oil,
+                    Kind::Bacon(_) => &self.p.bacon,
+                    Kind::Egg(_) => &self.p.white,
+                    Kind::Yolk => &self.p.yolk,
+                    Kind::Ground => &self.p.ground,
+                    Kind::Wood(_) => &self.p.wood,
+                };
+                let u = prog.bind(gl);
+                self.lights(&u, cam);
+                let (deform, wob) = self.deform(ni, prim.kind, prim.half);
+                u.m4("uModel", &model).m4("uViewProj", &vp).m3("uNrmMat", &nrm).v3("uSmear", self.smear(ni)).v4("uDeform", deform).v2("uWob", wob);
                 match prim.kind {
-                    Kind::Fire | Kind::Shell => {}
-                    Kind::Ground => {
-                        let u = self.p.ground.bind(gl);
-                        self.lights(&u, cam);
-                        u.m4("uModel", &model)
-                            .m4("uViewProj", &vp)
-                            .m3("uNrmMat", &nrm)
-                            .v4("uDeform", Vec4::ZERO)
-                            .f("uTime", tt)
-                            .f("uFlare", self.flare)
-                            .f("uFlicker", self.flicker)
-                            .v4("uLog0", self.logs[0])
-                            .v4("uLog1", self.logs[1])
-                            .v2("uLogR", self.log_r)
-                            .f("uLogH", self.log_h)
-                            .f("uBurn", self.burn);
-                        prim.mesh.draw(gl, GL::TRIANGLES);
-                    }
-                    Kind::WoodBark | Kind::WoodSplit | Kind::WoodEnd => {
-                        let body = &self.nodes[self.i_body];
-                        let lp = self.log_params.get(&ni).copied().unwrap_or(Vec2::new(0.0, 0.4));
-                        let u = self.p.wood.bind(gl);
-                        self.lights(&u, cam);
-                        u.m4("uModel", &model)
-                            .m4("uViewProj", &vp)
-                            .m3("uNrmMat", &nrm)
-                            .v4("uDeform", Vec4::ZERO)
-                            .f("uTime", tt)
-                            .f("uFlicker", self.flicker)
-                            .f("uWood", match prim.kind { Kind::WoodBark => 0.0, Kind::WoodSplit => 1.0, _ => 2.0 })
-                            .f("uSeed", lp.x)
-                            .f("uRad", lp.y)
-                            .f("uGround", self.ground_y)
-                            .f("uBurn", self.burn)
-                            .v3("uBody", body.world.transform_point3(Vec3::ZERO))
-                            .v3("uBodyR", BODY_RAD * (body.s / body.bs));
-                        prim.mesh.draw(gl, GL::TRIANGLES);
+                    Kind::Iron => {
+                        u.v3("uPan", self.nodes[self.i_pan].world.w_axis.truncate());
                     }
                     Kind::Oil => {
-                        let u = self.p.oil.bind(gl);
-                        self.lights(&u, cam);
-                        u.m4("uModel", &model)
-                            .m4("uViewProj", &vp)
-                            .m3("uNrmMat", &nrm)
-                            .v4("uDeform", Vec4::ZERO)
-                            .f("uTime", tt)
-                            .v4("uS0", self.strips[0])
-                            .v4("uS1", self.strips[1])
-                            .v4("uS2", self.strips[2])
-                            .v3("uHL", self.strip_hl)
-                            .v3("uHW", self.strip_hw)
-                            .f("uBoost", self.boost * 1.5);
-                        prim.mesh.draw(gl, GL::TRIANGLES);
+                        let on = |k: usize| {
+                            let f = &self.food[k];
+                            let rise = self.nodes[f.node].world.w_axis.y - model.w_axis.y;
+                            if f.state == FState::Pan || f.state == FState::Falling { 1.0 - smooth(0.10, 0.26, rise) } else { 0.0 }
+                        };
+                        u.v3("uOnS", Vec3::new(on(0), on(1), on(2))).v3("uOnE", Vec3::new(on(3), on(4), on(5)));
+                        u.v4("uS0", self.strips[0]).v4("uS1", self.strips[1]).v4("uS2", self.strips[2]).v3("uHL", self.strip_hl).v3("uHW", self.strip_hw)
+                            .v4("uE0", self.eggs[0]).v4("uE1", self.eggs[1]).v4("uE2", self.eggs[2]).f("uBoost", self.boost);
                     }
-                    k => {
-                        let u = self.p.cel.bind(gl);
-                        self.lights(&u, cam);
-                        u.m4("uModel", &model).m4("uViewProj", &vp).m3("uNrmMat", &nrm).f("uTime", tt);
-                        let deform = if k == Kind::Bacon {
-                            let curl = 0.5 + 0.5 * (tt * 1.6 + self.bacon_phase.get(&ni).copied().unwrap_or(0.0)).sin();
-                            Vec4::new(1.0, prim.half, curl * (1.0 + self.boost), self.bacon_phase.get(&ni).copied().unwrap_or(0.0))
-                        } else {
-                            Vec4::ZERO
-                        };
-                        u.v4("uDeform", deform);
-                        // base, shadow tint, spec (strength, threshold, softness), fire amount, rim, top gradient
-                        let (base, shade, spec, fire, rim, top) = match k {
-                            Kind::Iron => (srgb(0x24262a), Vec3::new(0.45, 0.49, 0.54), Vec3::new(0.27, 0.985, 0.012), 0.70, 0.35, 0.0),
-                            Kind::IronRim => (srgb(0x1d2024), Vec3::new(0.42, 0.46, 0.52), Vec3::new(0.32, 0.987, 0.010), 0.85, 0.38, 0.0),
-                            Kind::Bacon => (Vec3::new(1.0, 0.97, 0.96), Vec3::new(0.84, 0.64, 0.62), Vec3::new(0.32, 0.968, 0.014), 0.12, 0.0, 0.0),
-                            Kind::Egg => (Vec3::ONE, Vec3::new(0.80, 0.82, 0.94), Vec3::new(0.42, 0.968, 0.014), 0.12, 0.0, 0.0),
-                            Kind::Yolk => (srgb(0xfacd52), Vec3::new(0.93, 0.62, 0.42), Vec3::new(0.9, 0.986, 0.006), 0.12, 0.0, 0.22),
-                            _ => (Vec3::splat(0.5), Vec3::splat(0.6), Vec3::ZERO, 0.0, 0.0, 0.0),
-                        };
-                        // yolks darken to a deep orange rim and carry a broad soft sheen under the sticker highlight
-                        let (edge, sheen) = match k {
-                            Kind::Yolk => (srgb(0xe07a16).extend(0.7), 0.16),
-                            _ => (Vec4::ZERO, 0.0),
-                        };
-                        u.v3("uBase", base).v3("uShade", shade).v3("uSpec", spec).f("uFireAmt", fire).f("uRim", rim).f("uTopGrad", top)
-                            .v4("uEdge", edge).f("uSheen", sheen);
-                        if let Some(tex) = &prim.tex {
-                            gl.active_texture(GL::TEXTURE0);
-                            gl.bind_texture(GL::TEXTURE_2D, Some(tex));
-                            u.i("uTex", 0).f("uHasTex", 1.0);
-                        } else {
-                            u.f("uHasTex", 0.0);
-                        }
-                        prim.mesh.draw(gl, GL::TRIANGLES);
+                    Kind::Bacon(seed) => {
+                        u.f("uSeed", seed).v2("uHalf", Vec2::new(prim.half.x, prim.half.z));
                     }
+                    Kind::Egg(k) => {
+                        u.f("uSeed", k as f32 * 3.7 + 1.0).v3("uYolk", self.yolks[k]);
+                    }
+                    Kind::Yolk => {
+                        u.v2("uWob2", Vec2::new(wob.x, -wob.y) * 1.5);
+                    }
+                    Kind::Wood(w) => {
+                        u.f("uWood", w).f("uBurn", self.burn).f("uSeed", (ni % 7) as f32);
+                    }
+                    Kind::Ground => {
+                        u.v4("uLog0", self.logs[0]).v4("uLog1", self.logs[1]).v2("uLogR", self.log_r);
+                    }
+                    Kind::Shell => {}
                 }
+                prim.mesh.draw(gl, GL::TRIANGLES);
             }
         }
 
         // ---- raw eggs falling in their shells (during a refill)
         if let (false, Some(mi)) = (self.shells.is_empty(), self.shell_mesh) {
-            let u = self.p.cel.bind(gl);
+            let u = self.p.shell.bind(gl);
             self.lights(&u, cam);
-            u.m4("uViewProj", &vp)
-                .f("uTime", tt)
-                .v4("uDeform", Vec4::ZERO)
-                .v3("uBase", srgb(0xf1e6cf))
-                .v3("uShade", Vec3::new(0.78, 0.72, 0.7))
-                .v3("uSpec", Vec3::new(0.35, 0.97, 0.01))
-                .f("uFireAmt", 0.5)
-                .f("uRim", 0.3)
-                .f("uTopGrad", 0.0)
-                .v4("uEdge", Vec4::ZERO)
-                .f("uSheen", 0.0)
-                .f("uHasTex", 0.0);
+            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO);
             for m in &self.shells {
                 u.m4("uModel", m).m3("uNrmMat", &Mat3::from_mat4(*m).inverse().transpose());
                 for prim in &self.meshes[mi] {
@@ -1916,7 +1824,7 @@ impl App {
             }
             gl.cull_face(GL::FRONT);
             let h = self.p.hull.bind(gl);
-            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).f("uWidth", 1.2 * dpr).v3("uCol", srgb(0x8a7a66));
+            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO).f("uWidth", 1.8 * dpr).v3("uCol", srgb(0x4a2018)).v3("uSmear", Vec3::ZERO).i("uPaint", 5);
             for m in &self.shells {
                 h.m4("uModel", m).m3("uNrmMV", &Mat3::from_mat4(view * *m).inverse().transpose());
                 for prim in &self.meshes[mi] {
@@ -1926,83 +1834,97 @@ impl App {
             gl.cull_face(GL::BACK);
         }
 
-        // ---- thin coloured outlines (anime line art)
+        // ---- ink: a darker mix of each thing's own colour, swelling and thinning like a pen
         gl.cull_face(GL::FRONT);
         let u = self.p.hull.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt);
+        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).i("uPaint", 5);
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].mesh else { continue };
             let model = self.nodes[ni].world;
+            u.m4("uModel", &model).v3("uSmear", self.smear(ni)).m3("uNrmMV", &Mat3::from_mat4(view * model).inverse().transpose());
             for prim in &self.meshes[mi] {
                 let (w, col) = match prim.kind {
-                    Kind::Iron => (1.7, srgb(0x0c0a0c)),
-                    Kind::IronRim => (1.2, srgb(0x0c0a0c)),
-                    Kind::Bacon => (1.25, srgb(0x7a2416)),
-                    Kind::Egg => (1.0, srgb(0x8a5a2c)),
-                    Kind::Yolk => (1.2, srgb(0xc27a2a)),
-                    _ => continue,
+                    Kind::Iron => (2.3, 0x08060c),
+                    Kind::Bacon(_) => (1.9, 0x3d0f18),
+                    Kind::Egg(_) => (1.8, 0x4a2014),
+                    Kind::Yolk => (1.6, 0x7a2c06),
+                    Kind::Wood(_) => (2.0, 0x0e070c),
+                    Kind::Oil | Kind::Shell | Kind::Ground => continue,
                 };
-                let deform = if prim.kind == Kind::Bacon {
-                    let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
-                    let curl = 0.5 + 0.5 * (tt * 1.6 + ph).sin();
-                    Vec4::new(1.0, prim.half, curl * (1.0 + self.boost), ph)
-                } else {
-                    Vec4::ZERO
-                };
-                u.m4("uModel", &model)
-                    .m3("uNrmMV", &Mat3::from_mat4(view * model).inverse().transpose())
-                    .v4("uDeform", deform)
-                    .f("uWidth", w * dpr)
-                    .v3("uCol", col);
+                let (deform, wob) = self.deform(ni, prim.kind, prim.half);
+                u.v4("uDeform", deform).v2("uWob", wob).f("uWidth", w * dpr).v3("uCol", srgb(col));
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
         }
         gl.cull_face(GL::BACK);
 
-        // ---- the fire spirit: a ray-marched flame volume that writes its own depth, blended over what's behind
+        // ---- resolve, so the fire can see how far away everything is
+        gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
+        let (w, h) = (self.w, self.h);
+        let blit = |from: u32, to: &WebGlFramebuffer, mask: u32| {
+            gl.read_buffer(from);
+            gl.bind_framebuffer(GL::DRAW_FRAMEBUFFER, Some(to));
+            gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, mask, GL::NEAREST);
+        };
+        blit(GL::COLOR_ATTACHMENT1, &rt.glow.fb, GL::COLOR_BUFFER_BIT);
+        blit(GL::COLOR_ATTACHMENT0, &rt.scene.fb, GL::COLOR_BUFFER_BIT);
+        blit(GL::COLOR_ATTACHMENT0, &rt.deep, GL::DEPTH_BUFFER_BIT);
+
+        // ---- the fire: marched small, then laid over the scene with his face on it
         {
-            gl.enable(GL::BLEND);
-            gl.blend_func(GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
             let body = &self.nodes[self.i_body];
             let squash = body.s / body.bs;
-            let pan_c = self.nodes[self.i_pan].world.transform_point3(Vec3::ZERO);
+            let fwd = (self.target - cam).normalize();
+            let small = self.fire_scale();
+            gl.disable(GL::DEPTH_TEST);
+            gl.depth_mask(false);
             gl.cull_face(GL::FRONT);
-            let u = self.p.fire.bind(gl);
+            gl.active_texture(GL::TEXTURE1);
+            gl.bind_texture(GL::TEXTURE_2D, Some(&rt.depth));
             gl.active_texture(GL::TEXTURE3);
             gl.bind_texture(GL::TEXTURE_3D, Some(&self.noise));
-            u.i("uNoise", 3)
-                .m4("uViewProj", &vp)
-                .v3("uCam", cam)
-                .v3("uBoxMin", FIRE_MIN)
-                .v3("uBoxMax", FIRE_MAX)
-                .v3("uBody", body.world.transform_point3(Vec3::ZERO))
-                .v3("uBodyR", BODY_RAD * squash)
-                .v3("uSquash", squash)
-                .v3("uPan", pan_c)
-                .f("uTime", tt)
-                .f("uFlare", self.flare)
-                .v3("uFaceR", Vec3::X)
-                .v3("uFaceU", FACE_U)
-                .v3("uFaceF", FACE_F)
-                .v2("uEyeL", EYE_L)
-                .v2("uEyeR", EYE_R)
-                .v2("uEyeRad", Vec2::new(0.098, 0.122))
-                .f("uPupilR", 0.034)
-                .v2("uLids", self.expr.lids * self.lid)
-                .v2("uEyeScale", self.expr.scale)
-                .v4("uGaze2", Vec4::new(self.expr.gaze_l.x, self.expr.gaze_l.y, self.expr.gaze_r.x, self.expr.gaze_r.y))
-                .f("uPupilScale", self.expr.pupil)
-                .f("uSpiral", self.expr.spiral)
-                .f("uSpin", self.spin)
-                .v4("uBrow", self.expr.brow)
-                .f("uBrowAmt", self.expr.brow_amt)
-                .f("uTilt", self.expr.tilt)
-                .v2("uFaceOff", self.face_off)
-                .f("uHappy", self.expr.happy)
-                .v2("uMouth", MOUTH)
-                .v3("uMouthP", Vec3::new(0.10 * self.expr.mouth_w, 0.03 * self.expr.mouth_amp * (1.0 + 0.2 * self.mumble), self.expr.open + self.mumble * 0.2))
-                .v2("uMouthX", Vec2::new(self.expr.zig, self.expr.mouth_tilt))
-                .f("uMumble", self.mumble_phase);
+            let shared = |p: &Prog| {
+                p.bind(gl)
+                    .m4("uViewProj", &vp)
+                    .i("uDepth", 1)
+                    .i("uNoise", 3)
+                    .v3("uCam", cam)
+                    .v3("uFwd", fwd)
+                    .v2("uNF", NEAR_FAR)
+                    .f("uScale", small)
+                    .v3("uBody", body.world.transform_point3(Vec3::ZERO))
+                    .v3("uSquash", squash)
+                    .v2("uAim", self.face.aim)
+                    .f("uTime", tt)
+                    .f("uFlare", self.flare);
+            };
+
+            gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.fire.fb));
+            gl.viewport(0, 0, rt.fire.w, rt.fire.h);
+            // mixed into the last frame's fire, as a shutter would, unless the camera has moved since
+            let seen = Some((self.theta, self.phi, self.radius, self.w, self.h));
+            let mut keep = (-self.dt * 36.0).exp();
+            if self.seen != seen {
+                self.seen = seen;
+                keep = 0.0;
+                gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[0.0; 4]);
+            }
+            gl.enable(GL::BLEND);
+            gl.blend_color(0.0, 0.0, 0.0, 1.0 - keep);
+            gl.blend_func(GL::CONSTANT_ALPHA, GL::ONE_MINUS_CONSTANT_ALPHA);
+            shared(&self.p.fire);
+            let u = self.p.fire.bind(gl);
+            u.v3("uBoxMin", flame::MIN)
+                .v3("uBoxMax", flame::MAX)
+                .v3("uPan", self.nodes[self.i_pan].world.transform_point3(Vec3::ZERO))
+                .v3("uHeart", self.face.o - self.face.f * 0.38 - Vec3::Y * 0.10)
+                .f("uHot", self.expr.heat)
+                .f("uGust", self.gust)
+                .f("uJitter", ((self.frames % 1024) as f32 * 0.618_034).fract())
+                .f("uFlick", self.flicker.clamp(0.8, 1.35))
+                .v2("uPuff", self.expr.puff)
+                .v4("uLog0", self.logs[0])
+                .v4("uLog1", self.logs[1]);
             let (a0, a1) = (&self.arms[0], &self.arms[1]);
             u.v3("uArmS0", a0.s)
                 .v3("uArmC0", a0.c)
@@ -2019,9 +1941,42 @@ impl App {
                 .v2("uArmG", Vec2::new(a0.grip, a1.grip))
                 .v2("uArmE", Vec2::new(a0.ext, a1.ext));
             self.fire_box.draw(gl, GL::TRIANGLES);
-            gl.active_texture(GL::TEXTURE0);
+
+            gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.flat));
+            gl.viewport(0, 0, self.w, self.h);
+            gl.blend_func(GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
+            gl.active_texture(GL::TEXTURE2);
+            gl.bind_texture(GL::TEXTURE_2D, Some(&rt.fire.tex));
+            shared(&self.p.fire_over);
+            let u = self.p.fire_over.bind(gl);
+            u.i("uFire", 2)
+                // world size of a pixel, one unit away
+                .f("uPix", 2.0 * (self.fov * 0.5).tan() / self.h as f32)
+                .v3("uBodyR", BODY_RAD)
+                .v3("uFaceR", self.face.r)
+                .v3("uFaceU", self.face.u)
+                .v3("uFaceO", self.face.o)
+                .f("uFaceS", FACE_SIZE);
+            let e = &self.expr;
+            let open = e.open * self.lid;
+            u.v4("uEyeA", Vec4::new(open.x, open.y, e.low.x, e.low.y))
+                .v4("uEyeB", Vec4::new(e.slant.x, e.slant.y, e.size.x, e.size.y))
+                .v4("uIris", Vec4::new(e.gaze.x, e.gaze.y, e.iris, e.pupil))
+                .v4("uMode", Vec4::new(e.arc, e.spiral, e.shock, e.squeeze))
+                .v4("uBrow", e.brow)
+                .v4("uMouthA", Vec4::new(e.wide, e.smile, e.gape + self.mumble * 0.10, e.round))
+                .v4("uMouthB", Vec4::new(e.skew, e.wave, e.teeth, e.fang))
+                .v4("uMark", Vec4::new(e.blush, e.sweat, e.vein, e.drool))
+                .v4("uMark2", Vec4::new(e.bubble, e.shine, self.spin, self.mumble_phase))
+                .v3("uFaceT", Vec3::new(e.tilt, self.face_off.x, self.face_off.y));
+            self.fire_box.draw(gl, GL::TRIANGLES);
+            for unit in [GL::TEXTURE1, GL::TEXTURE2, GL::TEXTURE0] {
+                gl.active_texture(unit);
+                gl.bind_texture(GL::TEXTURE_2D, None);
+            }
             gl.cull_face(GL::BACK);
-            gl.disable(GL::BLEND);
+            gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.deep));
+            gl.enable(GL::DEPTH_TEST);
         }
 
         // ---- transparent pass
@@ -2043,7 +1998,7 @@ impl App {
         let u = self.p.steam.bind(gl);
         let cam_up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         u.m4("uViewProj", &vp).v3("uRight", right).v3("uUp", (cam_up + Vec3::Y * 0.35).normalize()).f("uTime", tt);
-        let steam_op = 0.42 * (1.0 + 0.9 * self.boost);
+        let steam_op = 0.20 * (1.0 + 1.1 * self.boost);
         for pl in &self.plumes {
             u.v3("uCenter", pl.pos).v2("uSize", Vec2::new(pl.w, pl.h)).f("uSeed", pl.seed).f("uAspect", pl.w / pl.h).f("uOpacity", steam_op);
             self.quad.draw(gl, GL::TRIANGLES);
@@ -2067,16 +2022,7 @@ impl App {
         gl.disable(GL::BLEND);
         gl.disable(GL::DEPTH_TEST);
 
-        // ---- resolve + bloom + composite
-        gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
-        gl.read_buffer(GL::COLOR_ATTACHMENT0);
-        gl.bind_framebuffer(GL::DRAW_FRAMEBUFFER, Some(&rt.scene.fb));
-        gl.blit_framebuffer(0, 0, self.w, self.h, 0, 0, self.w, self.h, GL::COLOR_BUFFER_BIT, GL::NEAREST);
-        gl.read_buffer(GL::COLOR_ATTACHMENT1);
-        gl.bind_framebuffer(GL::DRAW_FRAMEBUFFER, Some(&rt.glow.fb));
-        gl.blit_framebuffer(0, 0, self.w, self.h, 0, 0, self.w, self.h, GL::COLOR_BUFFER_BIT, GL::NEAREST);
-        gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
-        gl.read_buffer(GL::COLOR_ATTACHMENT0);
+        // ---- bloom + composite
         gl.bind_vertex_array(Some(&self.empty));
         gl.active_texture(GL::TEXTURE0);
 
@@ -2111,7 +2057,7 @@ impl App {
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.half_a.tex));
         gl.active_texture(GL::TEXTURE2);
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.q_a.tex));
-        u.i("uScene", 0).i("uB1", 1).i("uB2", 2).f("uStrength", 0.45 + 0.1 * self.flare).f("uTime", tt);
+        u.i("uScene", 0).i("uB1", 1).i("uB2", 2).f("uStrength", 0.50 + 0.14 * self.flare).f("uTime", tt).v2("uRes", res).f("uDpr", dpr);
         gl.draw_arrays(GL::TRIANGLES, 0, 3);
         gl.active_texture(GL::TEXTURE0);
     }

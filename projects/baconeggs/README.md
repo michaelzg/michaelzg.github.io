@@ -1,29 +1,39 @@
 # Bacon and Eggs
 
-A fire spirit keeps a skillet of bacon and eggs sizzling. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
+A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
 ## Architecture
 
 ```
-_source/blender/hearth.blend ──export──▶ hearth.glb ──┐
-_source/rust/ ──cargo + wasm-bindgen──▶ pkg/         ├──▶ index.html (one WebGL2 canvas)
+_source/blender/campfire.py ──▶ campfire.blend, campfire.glb ─┐
+_source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ─────────────────┴──▶ index.html (one WebGL2 canvas)
 ```
 
-- **Model (Blender).** The pan, the food (four eggs with yolks, three bacon strips, numpy-painted textures), the shell used for falling eggs, the two half-buried logs the spirit sits on, and the hearth floor. It's exported to `hearth.glb` with modifiers applied and Y up. The fire spirit isn't a mesh. The one-time scripts beside `hearth.blend` record the art passes applied to it.
+- **Models (`campfire.glb`).** `campfire.py` builds everything from code: skillet, three rashers, three eggs with yolks, the shell used for falling eggs, two split logs, coals, stones and ground. There are no textures. Material names pick the shader, and UVs carry its data (along and across a rasher, distance to an egg's edge). The fire spirit isn't a mesh.
 - **Renderer (Rust compiled to wasm).** It drives raw WebGL2 through `web-sys`, with no JS framework:
-  - `lib.rs`: app state and animation. This covers the orbit camera, the pan toss with per-item flips, flame arms that catch and feed food, chewing, random expressions, breakfast falling from the sky once the pan is empty, and the char creeping across the logs in ten steps over the first minute. It also holds the render loop.
-  - `shaders.rs`: the GLSL. Cel shading with screen-space outlines, a ray-marched fire built from signed distance fields (body, tongues, arms and a painted face; partly see-through, writes depth), painted firewood and ash (procedural grain, rings, charcoal and embers where the spirit sits, soot and cinders, bump-mapped relief), grease with crisp bits and bubbles, steam, and bloom.
-  - `gfx.rs`: WebGL helpers, including multisampling with a separate glow buffer.
+  - `lib.rs`: app state and animation. This covers the orbit camera, the pan toss with per-item flips, sloshing yolks, flame arms that catch and feed food, chewing, and breakfast falling from above once the pan is empty. It also holds the render loop.
+  - `face.rs`: the expressions. Each mood is one set of numbers for eyes, brows, mouth and marks. To add one, extend `Mood` and `Expr::of`.
+  - `flame.rs`: the fire, from its noise texture to the pass that lays it over the scene and draws his face.
+  - `light.rs`: the moonlight's shadow map and a brush-stroke texture.
+  - `shaders.rs`: the GLSL, one shader per thing (bacon, egg white, yolk, iron, grease, wood, ground), the drawing of the face, plus ink, steam, particles and the film finish.
+  - `gfx.rs`: WebGL helpers, including multisampling with a separate glow buffer, and depth that later passes can read.
   - `assets.rs`: the GLB loader.
   - `fx.rs`: CPU particles.
-- **Frame.** Opaque cel pass, then outlines, then the blended fire, then steam and particles, then MSAA resolve, then bloom from the glow buffer, then the composite.
-- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and `hearth.glb`, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` on every `requestAnimationFrame`. It has no external dependencies.
+- **Fire.** One heat field makes everything that burns: his body, the tongues round the skillet, the small flames feeding on the logs, and his arms.
+  - *Shape.* The field rides on noise that speeds up as it climbs, so flames stretch, pinch and tear loose. Tongues follow the creases of that noise, which run upward and end in points.
+  - *Light.* Each ray adds up the light it passes through (`march_fs`), so thin fire is see-through and only its heart is solid. It stops at the scene's depth, so flames wrap the iron and the food.
+  - *Cost.* It is marched at half size on dense screens, never more than about 700,000 pixels, with scattered starting depths. Each frame is mixed into the last, which hides the scatter and gives motion blur. The mix restarts when the camera moves.
+  - *Face.* It is drawn at full size on a smooth form just inside the fire, so it never warps, and it turns to follow the camera.
+  - *Arms.* They are rooted inside his body and share its heat field, so there is no seam. When he eats, the elbow swings out and the hand stops beside his mouth, clear of his face.
+- **Flicker.** `gust` sets how high the fire reaches and `flicker` how bright it burns. The wood, ground and iron are lit by the same flicker.
+- **Frame.** Shadow map, then opaque cels and their ink, then the MSAA resolve of colour, glow and depth, then the fire and face, then steam and particles, then bloom and the film finish (halation and a little grain). Every frame is drawn, and `index.html` holds fast screens to about 60 a second.
+- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. It has no external dependencies.
 
 ## Performance
 
-The fire vertex shader precomputes the twelve tongues' time-dependent parameters and passes them flat to the ray marcher, avoiding repeated hashes and trigonometry at every sample. Particle uploads use a temporary view of wasm memory instead of copying into a new JavaScript backing buffer. The page fetches the model alongside wasm initialization.
+In headless Chrome on one Mac, the median time to draw and read back a frame was 9 ms at 1280×800, 15 ms at the 3-megapixel cap `index.html` sets, and 7 ms at the 1.2-megapixel phone cap. Moving the camera makes no difference, because the fire is redrawn every frame anyway. Results are device-specific.
 
-On Chrome with an Apple M4 at 1280×800, two local comparisons reduced median whole-frame GPU time from 57.1/55.6 ms to 42.0/35.2 ms (26–37%). Measurements used `EXT_disjoint_timer_query_webgl2`, 20 warmup queries followed by 80 samples, at a fixed animation time of 2.5 seconds. Results are device-specific; resolution, MSAA, ray-march limits, and bloom settings were unchanged.
+Particle uploads use a temporary view of wasm memory. The page fetches the model alongside wasm initialization.
 
 ## Local dev
 
@@ -41,8 +51,8 @@ From this folder:
 (cd _source/rust && cargo build --release --target wasm32-unknown-unknown)
 wasm-bindgen --target web --no-typescript --out-dir pkg _source/rust/target/wasm32-unknown-unknown/release/hearth.wasm
 
-# re-export the model after editing the Blender scene
-blender -b _source/blender/hearth.blend --python _source/blender/export_glb.py
+# rebuild the models after editing the script (overwrites campfire.blend and campfire.glb)
+blender -b --factory-startup --python _source/blender/campfire.py
 
 # preview on its own at http://localhost:8000/
 python3 -m http.server 8000
@@ -50,4 +60,4 @@ python3 -m http.server 8000
 
 To preview it inside the blog, run `make serve` from the repo root and open http://localhost:4000/projects/baconeggs/.
 
-Jekyll skips `_source/` because of the leading underscore, so only `index.html`, `pkg/` and `hearth.glb` are published. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `hearth.glb` whenever you re-export the model.
+Jekyll skips `_source/` because of the leading underscore, so only `index.html`, `pkg/` and the `.glb` files are published. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `campfire.glb` whenever you rebuild the models.

@@ -1,4 +1,4 @@
-//! Loads the Blender-exported GLB: node hierarchy, mesh primitives and embedded PNG textures.
+//! Loads the Blender-exported GLB: node hierarchy and mesh primitives.
 
 use glam::{Quat, Vec3};
 
@@ -8,7 +8,6 @@ pub struct Prim {
     pub uv: Option<Vec<[f32; 2]>>,
     pub idx: Vec<u32>,
     pub material: String,
-    pub image: Option<usize>,
 }
 
 pub struct NodeData {
@@ -20,52 +19,17 @@ pub struct NodeData {
     pub mesh: Option<usize>,
 }
 
-pub struct Image {
-    pub w: u32,
-    pub h: u32,
-    pub rgba: Vec<u8>,
-}
-
 pub struct Asset {
     pub nodes: Vec<NodeData>,
     /// Parents always come before their children.
     pub order: Vec<usize>,
     pub meshes: Vec<Vec<Prim>>,
-    pub images: Vec<Image>,
-}
-
-fn decode_png(bytes: &[u8]) -> Result<Image, String> {
-    let mut dec = png::Decoder::new(bytes);
-    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut rd = dec.read_info().map_err(|e| e.to_string())?;
-    let mut buf = vec![0u8; rd.output_buffer_size()];
-    let info = rd.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let data = &buf[..info.buffer_size()];
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => data.to_vec(),
-        png::ColorType::Rgb => data.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
-        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 255]).collect(),
-        png::ColorType::GrayscaleAlpha => data.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
-        other => return Err(format!("unsupported png colour type {other:?}")),
-    };
-    Ok(Image { w: info.width, h: info.height, rgba })
 }
 
 pub fn load(bytes: &[u8]) -> Result<Asset, String> {
     let g = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
     let blob: &[u8] = g.blob.as_deref().ok_or("glb has no binary chunk")?;
     let doc = &g.document;
-
-    let mut images = Vec::new();
-    for im in doc.images() {
-        match im.source() {
-            gltf::image::Source::View { view, .. } => {
-                let start = view.offset();
-                images.push(decode_png(&blob[start..start + view.length()])?);
-            }
-            _ => images.push(Image { w: 1, h: 1, rgba: vec![255; 4] }),
-        }
-    }
 
     let mut meshes = Vec::new();
     for m in doc.meshes() {
@@ -87,7 +51,6 @@ pub fn load(bytes: &[u8]) -> Result<Asset, String> {
                 uv,
                 idx,
                 material: mat.name().unwrap_or("").to_string(),
-                image: mat.pbr_metallic_roughness().base_color_texture().map(|t| t.texture().source().index()),
             });
         }
         meshes.push(prims);
@@ -122,5 +85,5 @@ pub fn load(bytes: &[u8]) -> Result<Asset, String> {
             stack.push(c);
         }
     }
-    Ok(Asset { nodes, order, meshes, images })
+    Ok(Asset { nodes, order, meshes })
 }

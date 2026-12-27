@@ -35,16 +35,20 @@ vec3 hash3(vec2 p){
 }
 "#;
 
-/// Bacon sizzle: x = length axis, y = up. uDeform = (enabled, half length, curl 0..1, phase).
-/// Kept small: the strips lie shingled over one another and must not cut through.
+/// Bacon sizzle, and the slosh of a yolk. uDeform = (kind, size, amount, phase): kind 1 is a rasher (half
+/// length, curl), kind 2 a dome that leans by uWob the higher up it goes (height), kind 0 is rigid.
 const DEFORM: &str = r#"
-uniform vec4 uDeform; uniform float uTime;
+uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob;
 vec3 deform(vec3 p){
-  if (uDeform.x > 0.5) {
+  if (uDeform.x > 1.5) {
+    float h = clamp(p.y/uDeform.y, 0.0, 1.0);
+    p.xz += uWob*h*sqrt(h);
+    p.y *= 1.0 - 0.5*dot(uWob, uWob)*30.0*h;
+  } else if (uDeform.x > 0.5) {
     float u = p.x / uDeform.y;
-    p.y += 0.035*uDeform.z*u*u*u*u
-         + 0.004*sin(p.x*11.0 + uTime*3.2 + uDeform.w)
-         + 0.002*sin(p.x*23.0 - uTime*5.0 + uDeform.w*2.0);
+    p.y += 0.030*uDeform.z*u*u*u*u
+         + 0.0045*sin(p.x*11.0 + uTime*3.2 + uDeform.w)
+         + 0.0022*sin(p.x*23.0 - uTime*5.0 + uDeform.w*2.0);
   }
   return p;
 }
@@ -55,254 +59,562 @@ pub fn cel_vs() -> String {
         "{HEAD}{DEFORM}{}",
         r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
-uniform mat4 uModel; uniform mat4 uViewProj; uniform mat3 uNrmMat;
+uniform mat4 uModel; uniform mat4 uViewProj; uniform mat3 uNrmMat; uniform vec3 uSmear;
 out vec3 vW; out vec3 vN; out vec2 vUv; out vec3 vL;
 void main(){
-  vec3 p = deform(aPos); vL = p;
+  vec3 p = deform(aPos); vL = aPos;
   vec4 w = uModel * vec4(p, 1.0);
-  vW = w.xyz; vN = normalize(uNrmMat * aNrm); vUv = aUv;
+  vN = normalize(uNrmMat * aNrm); vUv = aUv;
+  if (dot(uSmear, uSmear) > 1e-6) w.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(vN, normalize(uSmear)));
+  vW = w.xyz;
   gl_Position = uViewProj * w;
 }"#
     )
 }
 
 const LIGHTS: &str = r#"
-uniform vec3 uKeyDir; uniform vec3 uKeyCol; uniform vec3 uAmbTop; uniform vec3 uAmbBot;
-uniform vec3 uFirePos; uniform vec3 uFireCol; uniform float uFireRange;
-uniform vec3 uCam; uniform vec3 uFogCol; uniform vec2 uFog;
+uniform vec3 uKeyDir; uniform vec3 uCam; uniform float uTime;
+uniform vec3 uFirePos; uniform float uFire;   // where the flame stands, how brightly it flickers
+layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+const vec3 NIGHT = vec3(0.0119, 0.0103, 0.0319);
+// a paint chip by its sRGB hex code
+vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), float(h & 255))/255.0); }
+// hard edge, one pixel wide, wherever v crosses e
+float cut(float e, float v){ float w = fwidth(v)*0.75 + 1e-5; return smoothstep(e - w, e + w, v); }
+float hair(float v, float at, float w){ float a = fwidth(v)*0.75 + 1e-5; return 1.0 - smoothstep(w - a, w + a, abs(v - at)); }
 "#;
 
-/// Bump mapping without tangents (Mikkelsen's surface gradient): tilt the normal by the screen-space
-/// slope of a height field given in world units.
-const BUMP: &str = r#"
-vec3 bumped(vec3 n, vec3 pos, float h){
-  vec3 dpx = dFdx(pos), dpy = dFdy(pos);
-  float hx = dFdx(h), hy = dFdy(h);
-  vec3 r1 = cross(dpy, n), r2 = cross(n, dpx);
-  float det = dot(dpx, r1);
-  vec3 g = sign(det)*(hx*r1 + hy*r2);
-  return normalize(abs(det)*n - g);
+/// Hard-edged shadows from the key light's depth map.
+pub const SHADOW: &str = r#"
+precision highp sampler2DShadow;
+uniform sampler2DShadow uShadow; uniform mat4 uShadowM;
+float castShadow(vec3 w, vec3 n){
+  vec4 s = uShadowM*vec4(w + n*0.014, 1.0);
+  vec3 p = s.xyz*0.5 + 0.5;
+  if (any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return 1.0;
+  float t = 0.7/2048.0, a = 0.0;
+  a += texture(uShadow, vec3(p.xy + vec2(-t, -t), p.z - 0.0006));
+  a += texture(uShadow, vec3(p.xy + vec2( t, -t), p.z - 0.0006));
+  a += texture(uShadow, vec3(p.xy + vec2(-t,  t), p.z - 0.0006));
+  a += texture(uShadow, vec3(p.xy + vec2( t,  t), p.z - 0.0006));
+  return smoothstep(0.30, 0.70, a*0.25);
 }
 "#;
 
-/// Soft two-tone anime shading with tinted shadows, a hard specular "sticker" and fire rim light.
-pub fn cel_fs() -> String {
+const CELLS: &str = r#"
+// Anything drawn per cell takes its edge width from the smooth coordinate: derivatives jump at cell borders.
+float cellR;                                               // size of the last cell's thing, in p's units
+float disc(float d, float px){ return 1.0 - smoothstep(-px, px, d); }
+float loop(float d, float w, float px){ return 1.0 - smoothstep(w - px, w + px, abs(d)); }
+float glint(vec4 c, vec2 at, float r, float px){ return disc((length(c.zw - at) - r)*cellR, px); }
+// one jittered round thing per cell, kept inside it: distance from its rim, a hash, and where we are in it (-1..1)
+vec4 cell(vec2 p, float scale, float seed, float rMin, float rMax){
+  vec2 g = p*scale, id = floor(g);
+  vec3 h = hash3(id + seed*13.0);
+  float k = fract(h.z*37.7 + h.x*11.3), r = mix(rMin, rMax, k*k);
+  vec2 d = fract(g) - (rMax + 0.02 + (0.96 - 2.0*rMax)*h.xy);
+  cellR = r/scale;
+  return vec4((length(d) - r)/scale, h.z, d/r);
+}
+"#;
+
+/// Bacon as a background painter would letter it: wandering streaks of fat, ink where fat meets lean, grain
+/// strokes, a crisped hem, blisters, and hard wet highlights on the crests of the ruffles.
+pub fn bacon_fs() -> String {
     format!(
-        "{HEAD}{LIGHTS}{}",
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
-uniform vec3 uBase; uniform sampler2D uTex; uniform float uHasTex;
-uniform vec3 uShade; uniform vec3 uSpec; uniform float uFireAmt; uniform float uRim; uniform float uTopGrad;
-uniform vec4 uEdge; uniform float uSheen;
+uniform float uSeed; uniform vec2 uHalf;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
-layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+float streak(float v, float x, float mid, float wide, float s){
+  mid += 0.034*sin(x*4.7 + s*2.1) + 0.016*sin(x*11.3 + s*5.0);
+  return wide*(0.55 + 0.75*snoise(vec3(x*2.6, s*3.1, 0.5))) - abs(v - mid);
+}
 void main(){
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW);
-  vec3 base = uBase;
-  if (uHasTex > 0.5) base *= texture(uTex, vUv).rgb;
-  // a deeper tone where the surface turns away, like the painted rim of a yolk
-  base = mix(base, uEdge.rgb, pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 1.6)*uEdge.a);
-  base *= 1.0 + uTopGrad*(n.y - 0.35);
-  float lit = smoothstep(-0.04, 0.10, dot(n, uKeyDir));
-  vec3 amb = mix(uAmbBot, uAmbTop, n.y*0.5 + 0.5);
-  vec3 col = base * (mix(uShade, vec3(1.0), lit) * uKeyCol + amb);
-  vec3 lf = uFirePos - vW; float d = length(lf); lf /= max(d, 1e-4);
-  float att = pow(clamp(1.0 - d/uFireRange, 0.0, 1.0), 1.5);
-  col += base * uFireCol * smoothstep(-0.15, 0.35, dot(n, lf)) * att * uFireAmt;
-  vec3 h = normalize(uKeyDir + v);
-  col += smoothstep(uSpec.y - uSpec.z, uSpec.y + uSpec.z, dot(n, h)) * uSpec.x * uKeyCol;
-  col += smoothstep(0.80, 0.97, dot(n, h)) * uSheen * uKeyCol;
-  col += uFireCol * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.5) * uRim * att;
-  col = mix(col, uFogCol, smoothstep(uFog.x, uFog.y, length(uCam - vW)));
-  o = vec4(col, 1.0);
-  oG = vec4(0.0);
+  float s = uSeed, W = 2.0*uHalf.y;
+  vec2 q = (vUv*2.0 - 1.0)*uHalf;
+  float n1 = snoise(vec3(q.x*3.2, q.y*5.0, s)), n2 = snoise(vec3(q.x*13.0, q.y*19.0, s + 4.0)), n3 = snoise(vec3(q*55.0, s));
+  float a = vUv.y + 0.026*n1 + 0.010*n2;
+  float f = 0.125 + 0.035*sin(q.x*7.0 + s) - a;
+  f = max(f, streak(a, q.x, 0.36, 0.070, s));
+  f = max(f, streak(a, q.x, 0.60, 0.095, s + 1.3));
+  f = max(f, streak(a, q.x, 0.82, 0.045, s + 2.9));
+  float d = f*W, fat = cut(0.0, d);
+
+  // three tones, broken by the brush
+  float ndl = dot(n, uKeyDir) + 0.035*n2;
+  float moon = castShadow(vW, n), lit = smoothstep(0.62, 0.65, ndl)*moon, hot = smoothstep(0.925, 0.94, ndl)*moon;
+  float deep = 1.0 - smoothstep(0.30, 0.33, ndl);
+  vec3 lean = mix(rgb(0x7f1d2b), rgb(0xc93f30), lit); lean = mix(lean, rgb(0xe8654a), hot); lean = mix(lean, rgb(0x561426), deep);
+  vec3 lard = mix(rgb(0xcf8f7c), rgb(0xf8d9ae), lit); lard = mix(lard, rgb(0xfff0d0), hot); lard = mix(lard, rgb(0x9c5a5e), deep);
+
+  // grain: long dry strokes along the lean, pinker threads through the fat
+  float g1 = snoise(vec3(q.x*6.0, a*44.0, s*7.0)), g2 = snoise(vec3(q.x*10.0, a*78.0, s*3.0));
+  lean = mix(lean, lean*vec3(0.66, 0.50, 0.56), cut(0.40, g1)*0.85);
+  lean = mix(lean, lean*1.22 + vec3(0.03, 0.012, 0.008), cut(0.46, -g1)*0.75);
+  lean = mix(lean, lean*vec3(0.60, 0.45, 0.52), cut(0.58, g2)*0.7);
+  lard = mix(lard, lard*vec3(0.95, 0.74, 0.62), cut(0.47, g1)*0.75);
+  // the fat goes pink and glassy where it meets the lean
+  lard = mix(lard, lard*vec3(1.0, 0.72, 0.58), 1.0 - cut(0.0075 + 0.003*n2, d));
+  lard = mix(lard, lard*vec3(1.0, 0.86, 0.76), 1.0 - cut(0.016 + 0.005*n1, d));
+
+  // browned on the high ridges, then the hem: gold, brown, char
+  float toast = 0.55*n1 + 0.28*n2 + 7.0*(vL.y - 0.062);
+  lean = mix(lean, lean*vec3(0.62, 0.40, 0.36), cut(0.36, toast)*0.9);
+  lard = mix(lard, lard*vec3(0.90, 0.60, 0.34), cut(0.26, toast)*0.9);
+  lard = mix(lard, lard*vec3(0.66, 0.34, 0.18), cut(0.56, toast)*0.8);
+  vec3 col = mix(lean, lard, fat);
+  float e = min(min(vUv.y, 1.0 - vUv.y)*W, (1.0 - abs(vUv.x*2.0 - 1.0))*uHalf.x) + 0.007*n2 + 0.005*n1 + 0.002*n3;
+  col = mix(col, col*vec3(0.98, 0.66, 0.40), 1.0 - cut(0.021, e));
+  col = mix(col, col*vec3(0.70, 0.42, 0.28), 1.0 - cut(0.0105, e));
+  col = mix(col, rgb(0x3b1512), (1.0 - cut(0.0035, e))*0.9);
+
+  // ink along the seams, lifting off the page here and there
+  float pen = 0.0019*(0.9 + 0.8*n1);
+  col = mix(col, rgb(0x5a1220), hair(d, -0.001, max(pen, 0.0))*0.85*step(-0.55, n1));
+
+  // blisters in the fat
+  float px = length(fwidth(q))*0.55 + 1e-5;
+  vec4 b = cell(q + 0.004*n1, 27.0, s, 0.10, 0.30);
+  float on = step(b.y, 0.34)*cut(0.004, d);
+  col = mix(col, col*vec3(1.05, 0.88, 0.72), disc(b.x, px)*on);
+  col = mix(col, rgb(0xa5583a), loop(b.x, 0.0011, px)*on*step(-0.35, b.z + b.w));
+  col = mix(col, rgb(0xfff8e4), glint(b, vec2(-0.38, -0.38), 0.30, px)*on);
+
+  // wet: jagged highlights that run with the grain
+  vec3 nn = normalize(n + vec3(0.16*n2, 0.0, 0.10*n1));
+  float sp = dot(nn, normalize(uKeyDir + v)) + 0.018*g1;
+  col = mix(col, rgb(0xffb58c), cut(0.955, sp)*0.55*(1.0 - fat)*moon);
+  col = mix(col, rgb(0xfff6e2), cut(0.982, sp)*0.96*mix(0.45, 1.0, moon));
+  // firelight catches the edges that face out over the rim
+  float rim = cut(0.52, 1.0 - max(dot(n, v), 0.0) + 0.06*n1)*smoothstep(-0.1, 0.35, dot(n.xz, normalize(vW.xz + 1e-4)));
+  col = mix(col, rgb(0xff8a34)*uFire, rim*0.55);
+  o = vec4(col, 1.0); oG = vec4(0.0);
 }"#
     )
 }
 
-/// Split firewood, painted like the film's backgrounds rather than cel shaded. Each log mesh keeps its
-/// pith on local x, so growth rings are circles about that axis: straight stripes on the riven faces,
-/// rings on the sawn ends. uWood: 0 bark, 1 riven face, 2 sawn end. Near the fire the wood chars and
-/// its cracks glow.
-pub fn wood_fs() -> String {
+/// Egg white: a skin of cool and warm whites, gold-to-char lace at the hem, blisters, pepper, and wet gloss.
+pub fn white_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{BUMP}{}",
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
-uniform float uWood; uniform float uSeed; uniform float uRad; uniform float uTime; uniform float uFlicker; uniform float uGround;
-uniform float uBurn;
-uniform vec3 uBody; uniform vec3 uBodyR;
+uniform float uSeed; uniform vec3 uYolk;   // yolk centre and radius, on the egg
+uniform float uBoost;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
-layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
-  float x = vL.x;
-  vec2 cs = vL.yz;
-  float rho = length(cs);
-  float ang = atan(cs.y, cs.x);
-  float s = uSeed;
-
-  // growth rings about the pith, unevenly spaced; latewood is the darker, sharper side of each ring
-  float wob = 0.010*snoise(vec3(ang*1.4, x*0.35, s)) + 0.004*snoise(vec3(ang*5.0, x*1.2, s + 3.0));
-  float ph = (rho + wob)*27.0 + 1.3*snoise(vec3(rho*3.5, s, 0.5));
-  float fw = fwidth(ph);
-  float fr = fract(ph);
-  float late = smoothstep(0.55, 0.88, fr)*(1.0 - smoothstep(0.94, 0.94 + max(fw, 0.02), fr));
-  late *= 1.0 - smoothstep(0.35, 0.7, fw);
-  // how much fine detail the pixel can hold across the grain (world units per pixel)
-  float px = fwidth(rho) + 1e-5;
-
-  vec3 base; float h; float crack = 0.0;
-  if (uWood < 0.5) {
-    // bark: deep furrows running with the trunk between raised, ash-dusted plates
-    float arc = ang*uRad;
-    // stretched hard along the trunk, so the furrows run its length
-    float n1 = snoise(vec3(x*0.45, arc*11.0, s));
-    float n2 = snoise(vec3(x*1.4, arc*26.0, s + 2.0));
-    float n3 = snoise(vec3(x*4.0, arc*50.0, s + 5.0))*(1.0 - smoothstep(0.004, 0.01, px));
-    float furrow = 1.0 - smoothstep(0.0, 0.16, abs(n1 + 0.2*n2));
-    base = mix(s2l(vec3(0.34, 0.25, 0.18)), s2l(vec3(0.54, 0.43, 0.33)), clamp(0.5 + 0.4*n2 + 0.1*n3, 0.0, 1.0));
-    base = mix(base, s2l(vec3(0.10, 0.07, 0.05)), furrow*0.7);
-    base = mix(base, s2l(vec3(0.55, 0.52, 0.47)), smoothstep(0.45, 0.95, n.y)*smoothstep(0.1, 0.6, n2)*0.35);
-    h = -furrow*0.016 + n2*0.003 + n3*0.0012;
-    crack = furrow;
-  } else if (uWood < 1.5) {
-    // riven face: long fibres that wander with the split, ring stripes, drying checks, the odd knot
-    float wander = 0.9*snoise(vec3(x*0.33, rho*5.0, s + 6.0)) + 0.35*snoise(vec3(x*1.1, rho*14.0, s + 8.0));
-    float knotX = fract(s*0.37)*1.2 + 0.5, knotR = 0.12 + 0.2*fract(s*0.71);
-    vec2 kq = vec2((x - knotX)/0.10, (rho - knotR)/0.035);
-    float knot = exp(-dot(kq, kq));
-    float gp = rho*95.0 + 4.0*wander + 6.0*knot*sign(rho - knotR);
-    float gfw = fwidth(gp);
-    float gd = abs(fract(gp) - 0.5);
-    float grain = smoothstep(0.30, 0.46 + gfw*0.5, gd)*(1.0 - smoothstep(0.35, 0.8, gfw));
-    float fib = snoise(vec3(x*0.7, rho*45.0 + 2.0*wander, s))*(1.0 - smoothstep(0.012, 0.03, px));
-    float tone = snoise(vec3(x*0.40, rho*5.0, s + 4.0)) + 0.4*snoise(vec3(x*1.6, rho*11.0, s + 12.0));
-    base = mix(s2l(vec3(0.38, 0.23, 0.13)), s2l(vec3(0.64, 0.45, 0.28)), clamp(0.55 + 0.3*tone + 0.12*fib, 0.0, 1.0));
-    base *= 1.0 - 0.20*late - 0.28*grain;
-    base = mix(base, s2l(vec3(0.20, 0.10, 0.05)), knot*0.7);
-    // long checks, wider where the wood dried fastest
-    float cl = abs(snoise(vec3(x*0.26, rho*4.5 + 0.5*wander, s + 7.0)));
-    float run = smoothstep(0.05, 0.35, snoise(vec3(x*0.5, rho*2.5, s + 9.0)));
-    float cw = 0.03 + 0.045*run;
-    crack = (1.0 - smoothstep(cw*0.5, cw + fwidth(cl), cl))*run*mix(1.0, 0.55, smoothstep(0.004, 0.012, px));
-    base = mix(base, s2l(vec3(0.08, 0.04, 0.025)), crack*0.92);
-    // worn arrises catch the light: along the pith edge and where the face meets the bark
-    float arris = 1.0 - smoothstep(0.0, 0.03, min(rho, uRad*0.97 - rho));
-    base = mix(base, s2l(vec3(0.82, 0.62, 0.42)), arris*0.35);
-    h = -crack*0.03 + fib*0.002 - grain*0.0012 - late*0.001 + knot*0.004;
-  } else {
-    // sawn end: darker heartwood, rings, saw marks, radial checks and a rim of bark
-    base = mix(s2l(vec3(0.30, 0.17, 0.09)), s2l(vec3(0.58, 0.39, 0.23)), smoothstep(0.05, 0.8, rho/uRad));
-    base *= 1.0 - 0.36*late;
-    float saw = snoise(vec3(dot(cs, vec2(0.8, 0.6))*3.0, dot(cs, vec2(-0.6, 0.8))*60.0, s + 11.0))
-              *(1.0 - smoothstep(0.004, 0.012, px));
-    base *= 0.94 + 0.06*saw;
-    float k = ang*9.0/6.2831853 + 0.25*snoise(vec3(rho*5.0, s, 1.0));
-    float cid = floor(k + 0.5);
-    float live = step(0.4, fract(sin(cid*91.7 + s*13.1)*43758.5));
-    float dc = abs(k - cid)*6.2831853/9.0*rho;
-    float wc = 0.002 + 0.012*smoothstep(0.15, 0.95, rho/uRad);
-    crack = (1.0 - smoothstep(wc*0.4, wc + fwidth(dc), dc))*live*smoothstep(0.04, 0.12, rho);
-    base = mix(base, s2l(vec3(0.07, 0.04, 0.025)), crack*0.92);
-    float barkRim = smoothstep(0.90, 0.95, rho/uRad);
-    base = mix(base, s2l(vec3(0.16, 0.11, 0.08)), barkRim);
-    h = -crack*0.012 - late*0.0015 + saw*0.0006;
-  }
-
-  // ---- where the spirit has sat so long the wood has burned to cracked charcoal. hd measures the
-  // flame's footprint (1 at its edge); heat reaches up the sides of the logs toward it.
-  vec2 fp = (vW.xz - uBody.xz)/uBodyR.xz;
-  float cn = snoise(vec3(vW.xz*2.2, s*0.3 + 9.0));
-  float cn2 = snoise(vec3(vW.xz*7.0, s + 4.0));
-  float hd = length(fp) + 0.2*cn + 0.07*cn2;
-  // uBurn grows the burn from where the flame's front meets each log's top (one spot per log): it
-  // creeps faster along the grain than across it, with a ragged front, and works from the tops down
-  // the sides. Brown scorch runs ahead of the char; embers glow wherever it has charred near the flame.
-  float g = uBurn;
-  vec2 spot = vec2(vW.x - uBody.x, abs(vW.z - uBody.z) - 0.72);
-  float dG = length(spot*vec2(0.62, 1.15)) + (0.12*cn + 0.06*cn2)*smoothstep(0.0, 0.2, g + 0.1);
-  float rG = mix(0.12, 1.15, g), wG = mix(0.08, 0.3, g);
-  float growC = 1.0 - smoothstep(rG, rG + wG, dG);
-  float growS = 1.0 - smoothstep(rG + 0.05, rG + wG + 0.35, dG);
-  float heatUp = smoothstep(uGround + mix(0.26, 0.02, g), uGround + 0.34, vW.y);
-  float scorch = (1.0 - smoothstep(1.1, 1.95, hd))*mix(0.35, 1.0, heatUp)*growS;
-  float charA = (1.0 - smoothstep(0.92, 1.45, hd))*mix(0.3, 1.0, heatUp)*growC;
-  float core = (1.0 - smoothstep(0.7, 1.12, hd))*heatUp*growC;
-  // scorched: the wood darkens and browns before it chars
-  base = mix(base, base*0.42 + s2l(vec3(0.06, 0.03, 0.015)), scorch*0.75);
-  // alligator char: rows of blocks running with the grain; the long splits wander with it, the deeper
-  // cross-grain checks fall at irregular spacings in each row
-  vec2 cq = uWood > 1.5 ? vec2(atan(cs.y, cs.x)*uRad, rho)*vec2(1.0, 1.4) : vec2(x, ang*uRad);
-  float warp = 0.35*snoise(vec3(cq*vec2(1.2, 3.0), s + 21.0));
-  float rowP = cq.y*13.0 + warp;
-  float row = floor(rowP);
-  vec3 rh = hash3(vec2(row, s));
-  float colP = cq.x*(4.5 + 3.5*rh.x) + rh.y*9.0 + 0.6*snoise(vec3(cq*vec2(2.0, 6.0), s + 33.0));
-  float colId = floor(colP);
-  vec3 blockId = hash3(vec2(row*7.0 + colId, s + 3.0));
-  float dRow = min(fract(rowP), 1.0 - fract(rowP));
-  float dCol = min(fract(colP), 1.0 - fract(colP));
-  float fwR = fwidth(rowP), fwC = fwidth(colP);
-  float split = 1.0 - smoothstep(0.03, 0.09 + fwR, dRow);
-  float across = 1.0 - smoothstep(0.04, 0.12 + fwC, dCol);
-  float check = max(split*0.8, across);
-  check *= 1.0 - smoothstep(0.35, 0.8, max(fwR, fwC));   // too small to see: let it settle to char
-  float edge = min(dRow/0.5, dCol/0.5);                  // 0 at a check, 1 mid-block
-  vec3 charcoal = mix(s2l(vec3(0.035, 0.03, 0.028)), s2l(vec3(0.12, 0.11, 0.10)), blockId.z*0.6 + 0.2*cn);
-  // a thin film of pale ash on a few upturned blocks away from the hottest spot
-  float ashFilm = smoothstep(0.45, 0.9, n.y)*step(0.7, blockId.x)*(1.0 - core)*smoothstep(0.6, 1.0, g);
-  charcoal = mix(charcoal, s2l(vec3(0.42, 0.40, 0.38)), ashFilm*0.35);
-  charcoal = mix(charcoal, s2l(vec3(0.012, 0.01, 0.008)), check);
-  base = mix(base, charcoal, charA);
-  h = mix(h, smoothstep(0.0, 0.5, edge)*0.012 - check*0.012, charA);
-  crack = max(crack*(1.0 - charA), check*charA);
-
-  vec3 nb = bumped(n, vW, h);
-  // a soft painted terminator, plus a gentle falloff so faces turned from the key read darker
-  float ndl = dot(nb, uKeyDir);
-  float lit = smoothstep(-0.2, 0.65, ndl)*(0.55 + 0.45*clamp(ndl, 0.0, 1.0));
-  vec3 amb = mix(uAmbBot, uAmbTop, nb.y*0.5 + 0.5)*0.8;
-  vec3 col = base*(mix(vec3(0.30, 0.25, 0.25), vec3(1.05), lit)*uKeyCol*0.95 + amb);
-  vec3 lf = uFirePos - vW; float d = length(lf); lf /= max(d, 1e-4);
-  float att = pow(clamp(1.0 - d/uFireRange, 0.0, 1.0), 1.4);
-  col += base*uFireCol*smoothstep(-0.35, 0.7, dot(nb, lf))*att*1.1;
-  // the flame sitting on the logs washes the wood around it in its glow
-  float near = 1.0 - smoothstep(0.95, 2.1, length(fp));
-  col += base*uFireCol*near*near*0.5*uFlicker;
-  // charcoal has a faint silvery lustre
-  col += smoothstep(0.95, 0.995, dot(nb, normalize(uKeyDir + normalize(uCam - vW))))*0.06*charA*uKeyCol;
-  // cracks stay dark whatever lights them; the ash hugs the bottom of the log
-  col *= 1.0 - crack*0.5;
-  col *= mix(0.45, 1.0, smoothstep(uGround - 0.02, uGround + 0.2, vW.y));
-  // embers: only some deep checks right under the flame glow, dull red, breathing slowly in patches
-  float breathe = 0.5 + 0.5*snoise(vec3(cq*vec2(1.5, 3.0), uTime*0.35 + s));
-  float live = smoothstep(0.45, 0.85, breathe)*smoothstep(0.35, 0.8, core);
-  float emb = across*check*charA*live*(0.6 + 0.4*blockId.y)*uFlicker;
-  vec3 ember = mix(s2l(vec3(0.75, 0.12, 0.03)), s2l(vec3(1.0, 0.45, 0.10)), breathe)*emb;
-  col += ember*1.3;
-  col = mix(col, uFogCol, smoothstep(uFog.x, uFog.y, length(uCam - vW)));
-  o = vec4(col, 1.0);
-  oG = vec4(ember*0.8, 0.0);
+  vec3 v = normalize(uCam - vW);
+  vec2 p = vL.xz; float s = uSeed;
+  float n1 = snoise(vec3(p*7.0, s)), n2 = snoise(vec3(p*21.0, s + 3.0)), n3 = snoise(vec3(p*64.0, s + 6.0));
+  float e = (1.0 - vUv.x)*vUv.y;                            // distance in from the hem
+  float ndl = dot(n, uKeyDir) + 0.020*n1;
+  float moon = castShadow(vW, n), lit = smoothstep(0.735, 0.755, ndl)*moon;
+  float deep = 1.0 - smoothstep(0.46, 0.49, ndl);
+  vec3 col = mix(rgb(0xbdb6dc), rgb(0xfdf4e4), lit);
+  col = mix(col, rgb(0x8f86bd), deep);
+  col = mix(col, rgb(0xddd4ea), (1.0 - smoothstep(0.80, 0.82, ndl))*lit*0.75);     // a half tone on the turn
+  // the thin skirt lets the hot pan through
+  col = mix(col, col*vec3(1.0, 0.94, 0.82), 1.0 - cut(0.092 + 0.016*n1, e));
+  col = mix(col, col*vec3(1.0, 0.90, 0.74), 1.0 - cut(0.066 + 0.013*n1, e));
+  // hem: cream, gold, brown, char
+  float h = e + 0.011*n1 + 0.0065*n2 + 0.0028*n3;
+  col = mix(col, col*vec3(1.0, 0.80, 0.46), 1.0 - cut(0.040, h));
+  col = mix(col, mix(rgb(0xb0662c), rgb(0xe39a3e), lit), 1.0 - cut(0.0235, h));
+  col = mix(col, mix(rgb(0x6d3018), rgb(0xa95622), lit), 1.0 - cut(0.0125, h));
+  col = mix(col, rgb(0x3f1a12), 1.0 - cut(0.0048, h));
+  // lace: popped bubbles along the crisp part
+  float px = length(fwidth(p))*0.55 + 1e-5;
+  vec4 c = cell(p + 0.003*n1, 30.0, s, 0.10, 0.34);
+  float lace = (1.0 - cut(0.052 + 0.010*n1, e))*step(c.y, 0.62);
+  col = mix(col, mix(rgb(0xc27a34), rgb(0xffd98e), lit), disc(c.x, px)*lace*0.85);
+  col = mix(col, rgb(0x7a3a18), loop(c.x, 0.0012, px)*lace*0.9);
+  col = mix(col, rgb(0xfffaf0), glint(c, vec2(-0.36, -0.36), 0.30, px)*lace);
+  // bigger blisters out on the white, drawn as a crescent and a glint
+  vec4 b = cell(p + vec2(0.03, 0.01), 9.0, s + 5.0, 0.12, 0.30);
+  float yd = length(p - uYolk.xy) - uYolk.z;
+  float blister = step(b.y, 0.42)*cut(0.030, yd)*cut(0.066, e), inB = disc(b.x, px);
+  col = mix(col, rgb(0xb4a9d6), inB*(1.0 - glint(b, vec2(-0.32, -0.34), 0.72, px))*blister*0.85);
+  col = mix(col, rgb(0xffffff)*1.05, glint(b, vec2(-0.42, -0.40), 0.20, px)*blister);
+  col = mix(col, rgb(0x9a86ac), loop(b.x, 0.0010, px)*blister*0.55);
+  // the yolk warms the white round its foot, and sits in a thin dark crease
+  col = mix(col, col*vec3(1.0, 0.90, 0.66), 1.0 - cut(0.026 + 0.008*n1, yd));
+  col = mix(col, col*vec3(1.0, 0.74, 0.38), 1.0 - cut(0.010 + 0.004*n1, yd));
+  // cracked pepper
+  vec4 k = cell(p, 23.0, s + 9.0, 0.035, 0.085);
+  float speck = step(k.y, 0.30)*cut(0.030, e);
+  col = mix(col, rgb(0x2f2024), disc(k.x - 0.0008*sin(atan(k.w, k.z)*3.0 + k.y*40.0), px)*speck);
+  // wet gloss: pools of white with a blue edge, sliding with the camera
+  vec3 nn = normalize(n + vec3(0.11*n1, 0.0, 0.11*snoise(vec3(p*7.0, s + 11.0))));
+  float sp = dot(nn, normalize(uKeyDir + v)) + 0.004*n2;
+  float wet = cut(0.045, e);
+  col = mix(col, rgb(0xd5dcf6), cut(0.962, sp)*(1.0 - cut(0.972, sp))*wet*0.8*lit);
+  col = mix(col, vec3(1.08, 1.06, 1.02), cut(0.972, sp)*wet*mix(0.35, 1.0, moon));
+  float rim = cut(0.58, 1.0 - max(dot(n, v), 0.0) + 0.05*n1)*smoothstep(-0.1, 0.35, dot(n.xz, normalize(vW.xz + 1e-4)));
+  col = mix(col, rgb(0xff9a44)*uFire, rim*0.5);
+  o = vec4(col, 1.0); oG = vec4(0.0);
 }"#
     )
 }
 
-/// Inverted hull outline with a constant on-screen width.
+/// Yolk: flat ambers that turn in crisp steps, a deep orange lip, bounced light along the bottom, and the
+/// window-shaped highlight every hand-painted glossy thing of the period has.
+pub fn yolk_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
+        r#"
+uniform vec2 uWob2;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+void main(){
+  vec3 n = normalize(vN), v = normalize(uCam - vW);
+  vec3 r = normalize(cross(vec3(0.0, 1.0, 0.0), v)), u = cross(v, r);
+  vec2 m = vec2(dot(n, r), dot(n, u));                      // where on the ball this is, as the viewer sees it
+  float w = snoise(vec3(vL.xz*9.0, 2.0))*0.03;
+  float moon = castShadow(vW, n);
+  float ndl = dot(n, uKeyDir) + w;
+  vec3 col = rgb(0xffb21e);
+  col = mix(col, rgb(0xffcb3a), cut(0.72, ndl)*moon);
+  col = mix(col, rgb(0xffde62), cut(0.90, ndl)*moon);
+  col = mix(col, rgb(0xf58a10), 1.0 - cut(0.40, ndl));
+  col = mix(col, rgb(0xd9640a), 1.0 - cut(0.12, ndl));
+  col = mix(col, col*vec3(0.90, 0.62, 0.50), (1.0 - moon)*0.9);
+  // the skin gathers into a dark lip where the dome turns under
+  col = mix(col, rgb(0xb84a08), cut(0.90, length(m) + w));
+  // light bounced up off the white along the lower edge
+  float lo = length(m - vec2(0.05, -0.02));
+  float arc = cut(0.735, lo + w)*(1.0 - cut(0.835, lo + w))*cut(0.25, dot(normalize(m), normalize(vec2(0.45, -0.9))));
+  col = mix(col, rgb(0xffd884), arc*0.9);
+  // the window
+  vec2 h = m - vec2(-0.30, 0.44) - uWob2*0.8;
+  float c = cos(-0.42), sn = sin(-0.42); h = vec2(c*h.x - sn*h.y, sn*h.x + c*h.y);
+  h.y += 0.55*h.x*h.x;                                      // bowed by the dome
+  vec2 b = abs(h) - vec2(0.225, 0.125);
+  float win = length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.045;
+  float pane = max(-(abs(h.x - 0.075) - 0.018), -1.0);
+  col = mix(col, rgb(0xffeea0), 1.0 - cut(0.030, win));
+  col = mix(col, vec3(1.10, 1.07, 0.98), (1.0 - cut(0.0, win))*cut(0.0, -pane + 0.0));
+  col = mix(col, vec3(1.08, 1.04, 0.92), 1.0 - cut(0.045, length((m - vec2(0.16, 0.60) - uWob2*0.8)*vec2(1.0, 1.4))));
+  col = mix(col, rgb(0xff8a34)*uFire, cut(0.70, m.x*0.35 - m.y*0.94)*0.35);
+  o = vec4(col, 1.0); oG = vec4(0.0);
+}"#
+    )
+}
+
+/// Cast iron: near-black violet planes, a thin moonlit edge, and the fire written across it in hard licks.
+pub fn iron_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
+        r#"
+uniform vec3 uPan;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+void main(){
+  vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCam - vW), rf = reflect(-v, n);
+  float grain = snoise(vec3(vW.xz*26.0, vW.y*26.0)), slow = snoise(vec3(vW.x*3.0, vW.y*5.0, vW.z*3.0));
+  float ndl = dot(n, uKeyDir) + 0.03*slow;
+  float moon = castShadow(vW, n);
+  vec3 col = mix(rgb(0x17131f), rgb(0x2a2434), cut(0.28, ndl)*moon);
+  col = mix(col, rgb(0x3f3850), cut(0.80, ndl)*moon);
+  col = mix(col, col*1.35, cut(0.62, grain)*0.5);           // casting pits
+  col = mix(col, col*0.70, cut(0.66, -grain)*0.6);
+  // the night sky lies along the top edges
+  float sky = cut(0.965, dot(n, normalize(uKeyDir + v)) + 0.012*slow);
+  col = mix(col, rgb(0x8f93bd), sky*0.85*moon);
+  col = mix(col, rgb(0xe9ecff), cut(0.988, dot(n, normalize(uKeyDir + v)) + 0.006*slow)*moon);
+  // fire on everything that looks down or out at it, licking upward
+  vec2 out2 = normalize(vW.xz - uPan.xz + 1e-4);
+  float low = 1.0 - smoothstep(-0.05, 0.30, vW.y - uPan.y);
+  float lick = snoise(vec3(out2*2.6, vW.y*4.5 - uTime*1.7))*0.20 + snoise(vec3(out2*6.5, vW.y*9.0 - uTime*2.9))*0.09;
+  float face = clamp(dot(n, normalize(vec3(out2.x*0.65, -0.55, out2.y*0.65))), -1.0, 1.0);
+  float glow = (face*0.55 + 0.42)*low*uFire + lick;
+  glow *= 1.0 - smoothstep(1.15, 1.75, length(vW.xz - uPan.xz));
+  col = mix(col, rgb(0x6a1a14), cut(0.44, glow));
+  col = mix(col, rgb(0xc23c12), cut(0.62, glow));
+  col = mix(col, rgb(0xff7a1c), cut(0.80, glow));
+  col = mix(col, rgb(0xffc24a), cut(0.97, glow));
+  // a warm hairline round the lip from the tongues behind it
+  float edge = cut(0.66, 1.0 - max(dot(n, v), 0.0))*smoothstep(0.02, 0.10, vW.y - uPan.y);
+  col = mix(col, rgb(0xff7a2a)*uFire, edge*0.75*(1.0 - smoothstep(1.2, 1.9, length(vW.xz - uPan.xz))));
+  o = vec4(col, 1.0); oG = vec4(rgb(0xff7a1c)*cut(0.80, glow)*0.15, 0.0);
+}"#
+    )
+}
+
+/// Pan floor: turned iron under a pool of amber fat that gathers round the food, with a bright meniscus,
+/// window light broken on the ripples, and bubbles fizzing where the food is wet.
+pub fn oil_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
+        r#"
+uniform vec4 uS0; uniform vec4 uS1; uniform vec4 uS2; uniform vec3 uHL; uniform vec3 uHW;
+uniform vec4 uE0; uniform vec4 uE1; uniform vec4 uE2; uniform float uBoost;
+uniform vec3 uOnS; uniform vec3 uOnE;                      // 1 while that piece lies on the iron
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+float strip(vec2 p, vec4 s, float hl, float hw){
+  vec2 d = p - s.xy; vec2 q = vec2(dot(d, s.zw), dot(d, vec2(-s.w, s.z)));
+  vec2 e = abs(q) - vec2(hl, hw);
+  return length(max(e, 0.0)) + min(max(e.x, e.y), 0.0);
+}
+// a bubble's whole life happens on its own clock: swell, sit, burst into a broken ring
+void fizz(inout vec3 col, vec2 p, float scale, float seed, float dens){
+  vec4 b = cell(p, scale, seed, 0.16, 0.42);
+  if (b.y > dens) return;
+  float life = fract(uTime*(0.45 + 0.9*fract(b.y*91.0))*(1.0 + uBoost) + b.y*57.0);
+  float grow = smoothstep(0.0, 0.35, life), pop = step(0.86, life);
+  float rr = length(b.zw)/max(grow*(1.0 + pop*0.35), 0.05);
+  float aa = length(fwidth(p))*0.8/max(cellR*grow, 1e-4) + 1e-4;
+  float seen = 1.0 - smoothstep(0.35, 0.90, aa);            // too small to draw at this size: leave it out
+  if (seen <= 0.0) return;
+  float inside = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, rr), ring = (1.0 - smoothstep(0.13, 0.13 + aa, abs(rr - 0.90)));
+  float gaps = mix(1.0, step(0.1, sin(atan(b.w, b.z)*5.0 + b.y*9.0)), pop);
+  col = mix(col, rgb(0xe0962e), inside*0.55*(1.0 - pop)*seen);
+  col = mix(col, rgb(0x5b270c), ring*gaps*0.9*seen);
+  col = mix(col, rgb(0xffe6a6), (1.0 - smoothstep(0.0, aa, abs(rr - 0.62) - 0.09))*step(0.55, dot(normalize(b.zw), normalize(vec2(-0.7, -0.7))))*(1.0 - pop)*seen);
+  col = mix(col, rgb(0xffb450), (1.0 - smoothstep(0.0, aa, abs(rr - 0.66) - 0.05))*step(0.80, dot(normalize(b.zw), normalize(vec2(0.7, 0.7))))*(1.0 - pop)*seen);
+}
+void main(){
+  vec2 p = vL.xz; float r = length(p);
+  float n1 = snoise(vec3(p*3.1, uTime*0.05)), n2 = snoise(vec3(p*9.0 + 3.0, uTime*0.16)), n3 = snoise(vec3(p*24.0, 7.0));
+  vec3 vb = vec3(strip(p, uS0, uHL.x, uHW.x), strip(p, uS1, uHL.y, uHW.y), strip(p, uS2, uHL.z, uHW.z));
+  vec3 ve = vec3(length(p - uE0.xy) - uE0.z, length(p - uE1.xy) - uE1.z, length(p - uE2.xy) - uE2.z);
+  float db = min(min(vb.x, vb.y), vb.z), d = min(db, min(min(ve.x, ve.y), ve.z));
+  // the same, counting only what is lying there now: the fat stays put, the frying follows the food
+  vec3 nb = vb + 3.0*(1.0 - uOnS), ne = ve + 3.0*(1.0 - uOnE);
+  float now = min(min(min(nb.x, nb.y), nb.z), min(min(ne.x, ne.y), ne.z));
+  // iron: the lathe left rings in it
+  vec3 col = mix(rgb(0x1a1522), rgb(0x2b2434), cut(0.05, n1 + 0.4*n3));
+  float turned = abs(fract(r*31.0 + 0.10*n2) - 0.5)*2.0;
+  col = mix(col, rgb(0x40364a), hair(turned, 0.0, 0.12 + 0.10*n1)*cut(-0.15, n1)*0.7);
+  // the pool
+  float pool = 0.175 + 0.075*n1 + 0.020*n2 - d;
+  float inPool = cut(0.0, pool);
+  vec3 fat = mix(rgb(0x6e2f0e), rgb(0xa85312), cut(0.075 + 0.02*n2, pool));
+  fat = mix(fat, rgb(0xcf7618), cut(0.140 + 0.02*n2, pool)*0.8);
+  col = mix(col, fat, inPool);
+  col = mix(col, rgb(0xffc35c), hair(pool, 0.007, 0.0028)*(0.55 + 0.45*step(-0.2, n2)));
+  col = mix(col, rgb(0x2c1008), hair(pool, -0.003, 0.0022));
+  // broken reflections on the ripples
+  vec3 v = normalize(uCam - vW);
+  float gl = snoise(vec3(p.x*4.6 + v.x*2.0, p.y*10.5 + v.z*2.0, uTime*0.22)) + 0.45*n2;
+  col = mix(col, rgb(0xff9f36), cut(0.60, gl)*inPool*0.75);
+  col = mix(col, rgb(0xfff0c4), cut(0.86, gl)*inPool);
+  // singed crumbs
+  vec4 k = cell(p, 19.0, 3.0, 0.05, 0.13);
+  float crumb = step(k.y, 0.22*(1.0 - smoothstep(0.0, 0.30, db)));
+  col = mix(col, rgb(0x33140c), disc(k.x - 0.0012*sin(atan(k.w, k.z)*3.0 + k.y*50.0), length(fwidth(p))*0.55)*crumb);
+  // fizz, thickest against the food
+  float near = (1.0 - smoothstep(0.0, 0.115, now))*smoothstep(-0.10, -0.02, now);
+  fizz(col, p, 11.0, 1.0, (0.10 + 0.50*near + 0.25*uBoost)*inPool);
+  fizz(col, p + 0.5, 21.0, 2.0, (0.03 + 0.74*near + 0.25*uBoost)*inPool);
+  fizz(col, p, 38.0, 4.0, 0.85*(1.0 - smoothstep(0.0, 0.055, now))*smoothstep(-0.06, -0.01, now)*inPool);
+  col = mix(col, col*vec3(0.42, 0.34, 0.50), 1.0 - castShadow(vW, vec3(0.0, 1.0, 0.0)));
+  col = mix(col, col*vec3(0.45, 0.32, 0.34), (1.0 - cut(0.012, now))*0.8);
+  // the wall's own shade, and firelight sneaking over the lip
+  col = mix(col, col*0.55, cut(0.80 + 0.012*n1, r));
+  o = vec4(col, 1.0); oG = vec4(0.0);
+}"#
+    )
+}
+
+/// Split firewood. uWood: 0 bark, 1 riven face, 2 sawn end, 3 coal, 4 stone. The pith is local x, so growth
+/// rings are circles about it: long strokes on the riven face, rings on the ends. Close to the flame the wood
+/// chars into plates with the fire showing through the cracks; uBurn is how far that has crept.
+pub fn wood_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
+        r#"
+uniform float uWood; uniform float uBurn; uniform float uSeed;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+// distance to the nearest crack between irregular plates, and the plate's hash
+vec2 plates(vec2 p){
+  vec2 id = floor(p), f = fract(p); float d1 = 9.0, d2 = 9.0, h = 0.0;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j)); vec3 r = hash3(id + g);
+    float d = length(g + 0.15 + 0.7*r.xy - f);
+    if (d < d1) { d2 = d1; d1 = d; h = r.z; } else d2 = min(d2, d);
+  }
+  return vec2(d2 - d1, h);
+}
+void main(){
+  vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCam - vW), L = uFirePos - vW; float fd = length(L); L /= fd;
+  float s = uSeed*3.7;
+  float a = atan(vL.z, vL.y), r = length(vL.yz);
+  float n1 = snoise(vec3(vL.x*1.3, vL.yz*2.6 + s)), n2 = snoise(vec3(vL.x*4.0, vL.yz*11.0 + s)), n3 = snoise(vW*17.0);
+  vec3 base, ink = rgb(0x1d0d14); float line = 0.0, bump = 0.0;
+  if (uWood < 0.5) {
+    vec2 q = vec2(vL.x*3.1 + 0.35*n1, a*4.6 + 0.25*n2);
+    vec2 pl = plates(q);
+    base = mix(rgb(0x5b382c), rgb(0x7d4e36), pl.y);
+    base = mix(base, base*0.72, cut(0.30, snoise(vec3(vL.x*2.2, a*17.0, s))));
+    line = 1.0 - cut(0.075 + 0.05*n1, pl.x);
+    bump = 0.5*cut(0.22, pl.x) - 0.25;
+  } else if (uWood < 1.5) {
+    // rings laid open: they run in long flames down the grain
+    float g = (r + 0.020*n1 + 0.004*n2)*30.0 + vL.z*4.0;
+    float ring = abs(fract(g) - 0.5)*2.0;
+    base = mix(rgb(0xd0854a), rgb(0xe6a565), cut(0.0, n1 + 0.3*n2));
+    base = mix(base, rgb(0xb9683a), cut(0.55, ring)*0.75);
+    float strand = snoise(vec3(vL.x*2.4, vL.z*60.0, s));
+    base = mix(base, base*vec3(0.78, 0.66, 0.62), cut(0.42, strand)*0.7);
+    base = mix(base, base*1.14, cut(0.50, -strand)*0.6);
+    line = hair(ring, 0.93, 0.05 + 0.05*n1)*step(-0.35, n2)*0.75;
+    float check = snoise(vec3(vL.x*0.9, vL.z*13.0, s + 8.0));
+    line = max(line, hair(check, 0.0, 0.020*smoothstep(0.1, 0.6, n1)));
+    bump = 0.10*strand;
+  } else if (uWood < 2.5) {
+    float g = (r + 0.013*n1)*36.0;
+    float ring = abs(fract(g) - 0.5)*2.0;
+    base = mix(rgb(0xe2a86c), rgb(0xc98650), smoothstep(0.20, 0.06, r));
+    base = mix(base, rgb(0xb06a3e), cut(0.60, ring)*0.7);
+    float rad = snoise(vec3(a*5.0, r*1.2, s));
+    line = max(hair(ring, 0.95, 0.06)*0.6, hair(rad, 0.0, 0.012 + 0.030*smoothstep(0.10, 0.36, r))*cut(0.1, n1 + 0.3));
+    base = mix(base, rgb(0x553326), cut(0.352 + 0.010*n1, r));
+  } else if (uWood < 3.5) {
+    base = rgb(0x2a1c26);
+  } else {
+    base = mix(rgb(0x6c6480), rgb(0x8b8098), cut(0.1, snoise(vW*3.1 + s)));
+    base = mix(base, base*0.78, cut(0.45, n3));
+    base = mix(base, base*1.18, cut(0.60, -n3));
+    line = hair(snoise(vW*2.2 + s), 0.0, 0.012)*step(0.15, n1);
+  }
+
+  // night blue from above, then the fire in three steps
+  float ndl = dot(n, uKeyDir) + 0.05*n1 + bump*0.4, moon = castShadow(vW, n);
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.150, 0.140, 0.290), smoothstep(0.30, 0.34, ndl)*moon);
+  float reach = clamp(1.0 - fd/3.1, 0.0, 1.0);
+  float g = reach*(0.35 + 0.75*clamp(dot(n, L) + 0.25, 0.0, 1.0))*uFire + 0.045*n1 + bump*0.10;
+  col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.16, g));
+  col = mix(col, base*vec3(1.02, 0.46, 0.22), cut(0.31, g));
+  col = mix(col, base*vec3(1.42, 0.82, 0.40), cut(0.50, g));
+  col = mix(col, base*vec3(1.70, 1.22, 0.66), cut(0.70, g)*step(0.5, uWood));
+  col = mix(col, ink*mix(0.6, 1.0, cut(0.31, g)), line);
+
+  // char
+  vec3 em = vec3(0.0);
+  if (uWood < 3.5) {
+    float seat = length((vW - vec3(0.0, -0.30, 0.10))/vec3(1.30, 0.62, 0.86));
+    float burnt = uWood > 2.5 ? 1.0 : mix(1.02, 1.42, uBurn) - seat + 0.16*n1 + 0.06*n2;
+    float ch = cut(0.0, burnt);
+    vec2 pl = plates(uWood > 2.5 ? vL.xz*15.0 + vL.y*9.0 : vec2(vW.x*8.0 + 0.4*n2, (vW.z + vW.y)*9.0));
+    vec3 coal = mix(rgb(0x140d16), rgb(0x2b1d29), pl.y);
+    coal = mix(coal, rgb(0x5a2420), cut(0.40, g)*cut(0.16, pl.x));
+    coal = mix(coal, rgb(0x8d8494), cut(0.80, pl.y + 0.35*n3)*cut(0.55, n.y)*0.45);       // ash on top
+    float pulse = 0.60 + 0.40*sin(uTime*1.5 + vW.x*3.0 + pl.y*5.0);
+    float hot = (uWood > 2.5 ? 0.85 : smoothstep(0.04, 0.34, burnt))*pulse*uFire;
+    float crack = 1.0 - pl.x;
+    coal = mix(coal, rgb(0x9b1d0c), cut(1.0 - 0.21*hot, crack));
+    coal = mix(coal, rgb(0xff5a14), cut(1.0 - 0.13*hot, crack));
+    coal = mix(coal, rgb(0xffc24a), cut(1.0 - 0.055*hot, crack));
+    em = rgb(0xff5a14)*cut(1.0 - 0.13*hot, crack)*ch;
+    col = mix(col, coal, ch);
+    col = mix(col, rgb(0x2a1010), hair(burnt, 0.0, 0.020)*0.8);
+    col = mix(col, col*vec3(0.62, 0.42, 0.36), (1.0 - ch)*cut(-0.10 + 0.03*n2, burnt));
+  }
+  o = vec4(col, 1.0); oG = vec4(em*0.55, 0.0);
+}"#
+    )
+}
+
+/// Packed earth and ash at night: brushy pools of firelight in steps, dying away to indigo.
+pub fn ground_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
+        r#"
+uniform sampler2D uPaint; uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+// how far past the log this is on the side away from the fire, inside the fan of its shadow
+float behind(vec2 p, vec4 g, float r, vec2 f){
+  vec2 a = g.xy, b = g.zw, d = normalize(b - a), m = vec2(-d.y, d.x);
+  float side = sign(dot(f - a, m)), t = -dot(p - a, m)*side;
+  float df = abs(dot(f - a, m)), k = df/(df + max(t, 0.0));      // follow the ray back to the log's line
+  float u = dot(mix(f, p, k) - a, d), len = length(b - a);
+  return min(t - r*0.4, min(u, len - u) + 0.05);
+}
+float sdSeg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
+void main(){
+  vec2 p = vW.xz;
+  vec3 t1 = texture(uPaint, p*0.11).rgb, t2 = texture(uPaint, p.yx*0.37 + 0.3).rgb, t3 = texture(uPaint, p*vec2(0.9, 1.3)).rgb;
+  float brush = t1.g*0.56 + t2.g*0.30 + t3.r*0.14 - 0.5;                 // -.5 .. .5
+  float d = length((p - uFirePos.xz)*vec2(0.92, 1.0));
+  // earth, greyer with ash toward the fire
+  float ashy = cut(0.0, 1.42 - d*0.62 + brush*2.2);
+  vec3 base = mix(rgb(0x7a5a4c), rgb(0x927060), cut(0.02, brush));
+  base = mix(base, mix(rgb(0x8d8088), rgb(0xb0a29c), cut(0.03, brush + 0.2*(t3.b - 0.5))), ashy);
+  base = mix(base, base*0.74, cut(0.10, t2.g*0.6 + t3.r*0.4 - 0.52)*0.8);
+  // grit and pebbles, each with a lit side and a hard little shadow
+  vec4 k = cell(p, 3.4, 1.0, 0.05, 0.13), k2 = cell(p + 0.4, 9.0, 2.0, 0.05, 0.16);
+  float px = length(fwidth(p))*0.55 + 1e-5;
+  float peb = disc(k.x - 0.004*sin(atan(k.w, k.z)*3.0 + k.y*30.0), px)*step(k.y, 0.42);
+  float peb2 = disc(k2.x, px)*step(k2.y, 0.38);
+  vec2 toFire = normalize(uFirePos.xz - p + 1e-4);
+  float away = step(k.y, 0.42)*(1.0 - smoothstep(1.1, 1.25, length(k.zw + toFire*0.9)))*(1.0 - peb);
+  // firelight, in torn-edged steps
+  float g = clamp(1.0 - d/4.4, 0.0, 1.0)*uFire + brush*0.30;
+  float sh = max(behind(p, uLog0, uLogR.x, uFirePos.xz), behind(p, uLog1, uLogR.y, uFirePos.xz));
+  float far0 = -1.0;
+  { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg, seg1); }
+  float inShade = cut(0.0, sh + brush*0.10)*(1.0 - cut(0.62 + brush*0.5, far0));
+  g -= inShade*0.36;
+  vec3 tone = mix(vec3(0.044, 0.034, 0.105), vec3(0.075, 0.062, 0.165), cut(0.0, brush + 0.06));
+  tone = mix(tone, vec3(0.22, 0.085, 0.115), cut(0.20, g));
+  tone = mix(tone, vec3(0.52, 0.215, 0.125), cut(0.36, g));
+  tone = mix(tone, vec3(0.90, 0.44, 0.19), cut(0.53, g));
+  tone = mix(tone, vec3(1.15, 0.68, 0.32), cut(0.72, g));
+  vec3 col = base*tone;
+  col = mix(col, base*tone*0.35, away*0.8);
+  float litSide = smoothstep(0.0, 0.12, dot(k.zw, toFire));
+  col = mix(col, mix(rgb(0x4a4156)*tone*1.2, rgb(0xc2a894)*tone*1.5, litSide), peb);
+  col = mix(col, mix(col*0.45, rgb(0xb89a86)*tone*1.5, smoothstep(-0.1, 0.1, dot(k2.zw, toFire))), peb2);
+  col = mix(col, col*0.30, 1.0 - cut(0.03 + brush*0.10, far0));         // the logs sit down into the ash
+  col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
+  col = mix(col, NIGHT, smoothstep(3.4, 9.0, length(p)));
+  // live embers in the ash
+  vec4 e = cell(p, 11.0, 7.0, 0.05, 0.12);
+  float em = disc(e.x, px)*step(e.y, 0.16)*(1.0 - smoothstep(1.0, 1.9, d))*(0.5 + 0.5*sin(uTime*(1.1 + e.y*6.0) + e.y*50.0));
+  col += rgb(0xff6a1c)*em*1.4;
+  o = vec4(col, 1.0); oG = vec4(rgb(0xff6a1c)*em, 0.0);
+}"#
+    )
+}
+
+/// Eggshell, for the eggs that drop in at a refill.
+pub fn shell_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{}",
+        r#"
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+void main(){
+  vec3 n = normalize(vN), v = normalize(uCam - vW);
+  float ndl = dot(n, uKeyDir) + 0.03*snoise(vL*14.0);
+  vec3 col = mix(rgb(0xb98f8c), rgb(0xf6dfc2), cut(0.12, ndl));
+  col = mix(col, rgb(0xfff3dd), cut(0.72, ndl));
+  col = mix(col, rgb(0xff9a4a), cut(0.35, -n.y + 0.3*(1.0 - dot(n, v)))*0.7);
+  col = mix(col, col*0.80, cut(0.62, snoise(vL*46.0))*0.7);
+  col = mix(col, vec3(1.05), cut(0.965, dot(n, normalize(uKeyDir + v))));
+  o = vec4(col, 1.0); oG = vec4(0.0);
+}"#
+    )
+}
+
+/// Inverted-hull ink. The pen presses and lifts, and is redrawn a few times a second.
 pub fn hull_vs() -> String {
     format!(
         "{HEAD}{DEFORM}{}",
         r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
-uniform float uWidth; uniform vec2 uRes;
+uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
 void main(){
-  vec4 mv = uView * uModel * vec4(deform(aPos), 1.0);
-  vec3 nv = normalize(uNrmMV * aNrm);
-  vec4 clip = uProj * mv;
-  vec2 d = (uProj * vec4(nv, 0.0)).xy * uRes;
+  vec4 wp = uModel * vec4(deform(aPos), 1.0);
+  if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*aNrm), normalize(uSmear)));
+  vec4 clip = uProj * uView * wp;
+  vec2 d = (uProj * vec4(normalize(uNrmMV * aNrm), 0.0)).xy * uRes;
   float l = length(d);
-  d = l > 1e-5 ? d / l : vec2(0.0);
-  clip.xy += d * uWidth * 2.0 / uRes * clip.w;
+  float pen = textureLod(uPaint, aPos.xz*0.83 + aPos.y*0.31 + floor(uTime*4.0)*0.37, 0.0).g;
+  clip.xy += (l > 1e-5 ? d/l : vec2(0.0)) * uWidth*(0.40 + 1.2*pen) * 2.0 / uRes * clip.w;
   gl_Position = clip;
 }"#
     )
@@ -317,341 +629,206 @@ void main(){ o = vec4(uCol, 1.0); oG = vec4(0.0); }"#
     )
 }
 
-/// Anime colour bands for fire: rim red -> orange -> amber -> yellow -> pale core.
-const FIRE_RAMP: &str = r#"
-vec3 fireRamp(float h){
-  vec3 c = s2l(vec3(0.78, 0.17, 0.06));
-  c = mix(c, s2l(vec3(0.93, 0.30, 0.09)), smoothstep(0.08, 0.13, h));
-  c = mix(c, s2l(vec3(1.00, 0.47, 0.12)), smoothstep(0.24, 0.32, h));
-  c = mix(c, s2l(vec3(1.00, 0.63, 0.19)), smoothstep(0.46, 0.54, h));
-  c = mix(c, s2l(vec3(1.00, 0.81, 0.36)), smoothstep(0.66, 0.74, h));
-  c = mix(c, s2l(vec3(1.00, 0.94, 0.70)), smoothstep(0.86, 0.94, h));
-  return c;
-}
-"#;
-
-/// The spirit's painted face. Every feature is driven by uniforms so the expression can blend between
-/// moods: per-eye openness/size/gaze, spinning spiral eyes (dizzy), brows, a head tilt, and a mouth
-/// that morphs from a wavy smile to a squiggle or a slack "o".
-const FACE: &str = r#"
-uniform vec2 uEyeL; uniform vec2 uEyeR; uniform vec2 uEyeRad; uniform float uPupilR;
-uniform vec3 uFaceR; uniform vec3 uFaceU; uniform vec3 uFaceF;
-uniform vec2 uLids; uniform vec2 uEyeScale; uniform vec4 uGaze2; uniform float uPupilScale;
-uniform float uSpiral; uniform float uSpin;
-uniform vec4 uBrow; uniform float uBrowAmt;
-uniform float uTilt; uniform vec2 uFaceOff; uniform float uHappy;
-uniform vec2 uMouth; uniform vec3 uMouthP; uniform float uMumble; uniform vec2 uMouthX;
-float sdSeg(vec2 p, vec2 a, vec2 b){ vec2 pa=p-a, ba=b-a; float h=clamp(dot(pa,ba)/dot(ba,ba),0.0,1.0); return length(pa-ba*h); }
-const vec2 MP[8] = vec2[8](vec2(-1.0,0.62), vec2(-0.82,0.10), vec2(-0.52,-0.36), vec2(-0.16,-0.54),
-                           vec2(0.20,-0.40), vec2(0.52,-0.14), vec2(0.80,0.16), vec2(1.0,0.36));
-vec2 rot2(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
-vec2 mouthPt(int i){
-  vec2 m = MP[i];
-  float y = m.y*(1.0 + 0.45*sin(uMumble + m.x*3.4)) + uMouthX.x*1.5*sin(m.x*9.4 + uMumble*1.7);
-  return uMouth + rot2(vec2(m.x*uMouthP.x, y*uMouthP.y), uMouthX.y);
-}
-vec4 drawFace(vec2 q0, float aa){
-  vec3 ink = s2l(vec3(0.17, 0.06, 0.03));
-  vec3 white = vec3(0.93, 0.91, 0.85);
-  float lw = 0.0055;
-  // head tilt / sway about the middle of the face
-  vec2 pivot = 0.5*(uEyeL + uEyeR) + vec2(0.0, -0.08);
-  vec2 q = rot2(q0 - uFaceOff - pivot, -uTilt) + pivot;
-  vec4 face = vec4(0.0);
-  for (int k = 0; k < 2; k++) {
-    vec2 c = k == 0 ? uEyeL : uEyeR;
-    float sc = k == 0 ? uEyeScale.x : uEyeScale.y;
-    float lid = k == 0 ? uLids.x : uLids.y;
-    vec2 g = k == 0 ? uGaze2.xy : uGaze2.zw;
-    vec2 R0 = uEyeRad*sc;
-    if (uHappy > 0.5) {
-      float x = (q.x - c.x)/R0.x;
-      float y = c.y - 0.02 + 0.55*R0.y*(1.0 - x*x);
-      face = mix(face, vec4(ink, 1.0), (1.0 - smoothstep(lw*1.3 - aa, lw*1.3 + aa, abs(q.y - y)))*(1.0 - smoothstep(0.95, 1.05, abs(x))));
-    } else if (lid > 0.2) {
-      vec2 r = vec2(R0.x, R0.y*lid);
-      float el = length((q - c)/r);
-      float dEdge = (el - 1.0)*min(r.x, r.y);
-      float inside = 1.0 - smoothstep(-aa, aa, dEdge);
-      float ring = 1.0 - smoothstep(lw - aa, lw + aa, abs(dEdge));
-      // pupil (clamped inside the white)
-      vec2 gg = g; float lim = max(r.x - uPupilR*uPupilScale*sc - 0.01, 0.0);
-      if (length(gg) > lim) gg *= lim/max(length(gg), 1e-5);
-      float pupil = (1.0 - smoothstep(-aa, aa, length(q - c - gg) - uPupilR*uPupilScale*sc))*inside;
-      // spiral "@" eye, spinning opposite ways
-      vec2 d = q - c;
-      float rr = length(d)/R0.x;
-      float dirS = k == 0 ? 1.0 : -1.0;
-      float sArm = rr*2.6 - (atan(d.y, d.x)*dirS + uSpin*dirS)/6.2831853;
-      float fa = fract(sArm);
-      float dArm = min(fa, 1.0 - fa)/2.6*R0.x;
-      float spiral = (1.0 - smoothstep(lw - aa, lw + aa, dArm))*inside*(1.0 - smoothstep(0.82, 0.92, rr))*step(0.06, rr);
-      float mark = mix(pupil, spiral, uSpiral);
-      face = mix(face, vec4(mix(white, ink, mark), 1.0), inside);
-      face = mix(face, vec4(ink, 1.0), ring);
-    } else {
-      float x = (q.x - c.x)/R0.x;
-      float y = c.y - 0.012 - 0.22*R0.y*(1.0 - x*x);
-      face = mix(face, vec4(ink, 1.0), (1.0 - smoothstep(lw - aa, lw + aa, abs(q.y - y)))*step(abs(x), 1.0));
-    }
-    // Calcifer's darker flame ridge over each eye, sloping down toward the middle
-    {
-      float side = k == 0 ? 1.0 : -1.0;
-      vec2 rc = c + vec2(0.0, R0.y*max(lid, 0.7) + 0.03);
-      vec2 rd = rot2(vec2(1.0, 0.0), 0.28*side);
-      float rdist = sdSeg(q, rc - rd*0.09, rc + rd*0.09);
-      float ridge = (1.0 - smoothstep(0.012, 0.03, rdist))*0.55*(1.0 - uBrowAmt);
-      face = mix(face, vec4(s2l(vec3(0.82, 0.24, 0.07)), 1.0), ridge);
-    }
-    // brows: angle > 0 drops the inner end (furrowed), raise lifts the whole brow
-    if (uBrowAmt > 0.01) {
-      float ang = k == 0 ? uBrow.x : uBrow.z;
-      float raise = k == 0 ? uBrow.y : uBrow.w;
-      vec2 bc = c + vec2(0.0, R0.y*max(lid, 0.7) + 0.035 + raise);
-      vec2 dir = rot2(vec2(1.0, 0.0), k == 0 ? -ang : ang);
-      float bd = sdSeg(q, bc - dir*0.07, bc + dir*0.07);
-      face = mix(face, vec4(ink, 1.0), (1.0 - smoothstep(lw*1.25 - aa, lw*1.25 + aa, bd))*uBrowAmt);
-    }
-  }
-  float md = 1e3;
-  for (int i = 0; i < 7; i++) md = min(md, sdSeg(q, mouthPt(i), mouthPt(i + 1)));
-  float open = uMouthP.z;
-  if (open > 0.01) {
-    vec2 qm = rot2(q - uMouth, -uMouthX.y) + uMouth;
-    float x = (qm.x - uMouth.x)/uMouthP.x;
-    if (abs(x) < 1.0) {
-      float yu = uMouth.y;
-      for (int i = 0; i < 7; i++) {
-        vec2 a = rot2(mouthPt(i) - uMouth, -uMouthX.y) + uMouth, b = rot2(mouthPt(i + 1) - uMouth, -uMouthX.y) + uMouth;
-        if (qm.x >= a.x && qm.x <= b.x) yu = mix(a.y, b.y, (qm.x - a.x)/max(b.x - a.x, 1e-5));
-      }
-      float ylo = yu - open*0.075*(1.0 - x*x);
-      float inM = (1.0 - smoothstep(-aa, aa, qm.y - yu))*(1.0 - smoothstep(-aa, aa, ylo - qm.y));
-      float depth = (yu - qm.y)/max(yu - ylo, 1e-4);
-      vec3 mc = mix(s2l(vec3(0.42, 0.08, 0.04)), s2l(vec3(0.85, 0.30, 0.16)), smoothstep(0.55, 1.0, depth));
-      // a pale row of teeth along the top of an open mouth
-      float teeth = (1.0 - smoothstep(0.016 - aa, 0.016 + aa, yu - qm.y))*smoothstep(0.35, 0.6, open)*(1.0 - smoothstep(0.8, 0.98, abs(x)));
-      mc = mix(mc, s2l(vec3(1.0, 0.93, 0.76)), teeth);
-      face = mix(face, vec4(mc, 1.0), inM);
-    }
-  }
-  face = mix(face, vec4(ink, 1.0), 1.0 - smoothstep(lw - aa, lw + aa, md));
-  return face;
-}
-"#;
-
-/// Volumetric anime fire, ray-marched inside a proxy box: a mound under the pan plus a curtain of
-/// tongues wrapped around the pan's outer wall. Rising noise carves the tongues; nothing may enter the pan.
-pub fn fire_vs() -> String {
+pub fn depth_vs() -> String {
     format!(
         "{HEAD}{}",
         r#"
-layout(location=0) in vec3 aPos;
-uniform mat4 uViewProj;
-out vec3 vW;
-uniform float uTime; uniform float uFlare;
-// These depend only on time and tongue index, not the ray-march sample.
-// 12 vec4s + vW fit within WebGL2's minimum 15 varying vectors.
-flat out vec4 vTongues[12];
-float hash11(float n){ return fract(sin(n*127.1 + 311.7)*43758.5453); }
-void main(){
-  for (int i = 0; i < 12; i++) {
-    float s = float(i);
-    float h1 = hash11(s), h2 = hash11(s + 17.0), h3 = hash11(s + 41.0);
-    float offset = (h1 - 0.5)*0.3;
-    float ang = (s + offset)/12.0*6.2831853;
-    float dF = abs(atan(sin(ang - 1.5708), cos(ang - 1.5708)));
-    float gap = smoothstep(0.8, 1.2, dF);
-    float c = cos(ang);
-    float side = 0.35 + 0.8*abs(c) + 0.3*max(-c, 0.0);
-    float t = uTime*(0.85 + 0.3*h2) + h3*10.0;
-    float L = (0.2 + 0.55*side)*(0.8 + 0.3*h2 + 0.12*sin(t*2.3))*gap*(1.0 + 0.35*uFlare);
-    vTongues[i] = vec4(offset, h1, t, L);
-  }
-  vW = aPos;
-  gl_Position = uViewProj*vec4(aPos, 1.0);
-}"#
+layout(location=0) in vec3 aPos; uniform mat4 uModel; uniform mat4 uViewProj;
+void main(){ gl_Position = uViewProj*uModel*vec4(aPos, 1.0); }"#
     )
 }
 
-pub fn fire_fs() -> String {
-    format!(
-        "{HEAD}{COMMON}{FIRE_RAMP}{FACE}{}",
-        r#"
-uniform mat4 uViewProj; uniform vec3 uCam; uniform vec3 uBoxMin; uniform vec3 uBoxMax;
-uniform vec3 uBody; uniform vec3 uBodyR; uniform vec3 uSquash; uniform vec3 uPan;
-uniform float uTime; uniform float uFlare;
-uniform highp sampler3D uNoise;
-in vec3 vW; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+pub fn depth_fs() -> String {
+    format!("{HEAD}void main(){{}}")
+}
 
-float nz(vec3 p){ return texture(uNoise, p).r; }
-float sdEll(vec3 p, vec3 r){ float k0 = length(p/r); float k1 = length(p/(r*r)); return k0*(k0 - 1.0)/max(k1, 1e-4); }
-float smin(float a, float b, float k){ float h = clamp(0.5 + 0.5*(b - a)/k, 0.0, 1.0); return mix(b, a, h) - k*h*(1.0 - h); }
+/// The spirit's face, drawn in ink on the fire: plain round eyes with small dark pupils, soft tapered brows,
+/// a small mouth that opens on tongue and teeth, and the marks a mood calls for.
+/// q is in face units (about one body radius to 1), y up, and every curve is a function of x.
+pub const FACE: &str = r#"
+uniform vec4 uEyeA;    // openness l r, lower-lid push l r
+uniform vec4 uEyeB;    // slant l r, size l r
+uniform vec4 uIris;    // gaze x y, iris size, pupil size
+uniform vec4 uMode;    // arc, spiral, shock, squeeze
+uniform vec4 uBrow;    // angle, raise (l), angle, raise (r)
+uniform vec4 uMouthA;  // width, smile, gape, roundness
+uniform vec4 uMouthB;  // skew, wave, teeth, fang
+uniform vec4 uMark;    // blush, sweat, vein, drool
+uniform vec4 uMark2;   // sleeper's bubble, shine, spin, mumble phase
+uniform vec3 uFaceT;   // tilt, offset x y
+const vec2 EYE = vec2(0.285, 0.035);
+const vec2 LIPS = vec2(0.0, -0.245);
+float dSeg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
+float dTaper(vec2 p, vec2 a, vec2 b, float ra, float rb){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0); return length(pa - ba*h) - mix(ra, rb, h); }
+vec2 rot2(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
+float in1(float d, float aa){ return 1.0 - smoothstep(-aa, aa, d); }
 
-flat in vec4 vTongues[12];
+struct Pen { vec3 col; float mask; };
+void lay(inout Pen f, vec3 c, float a){ f.col = mix(f.col, c, a); f.mask = max(f.mask, a); }
 
-// flame tongues rooted in the body's upper rim: each one is the body's own surface rising around the pan wall
-float tongues(vec3 p){
-  vec2 d2 = p.xz - uPan.xz;
-  float rho = length(d2);
-  if (rho < 0.72) return 0.82 - rho;               // well inside: cheap lower bound
-  float th = atan(d2.y, d2.x);
-  const float K = 12.0;
-  float u = th/6.2831853*K;
-  float best = 1e3;
-  for (int k = -1; k <= 1; k++) {
-    float s = floor(u + 0.5) + float(k);
-    vec4 tongue = vTongues[int(mod(s, K))];
-    float h1 = tongue.y, t = tongue.z, L = tongue.w;
-    float ang = (s + tongue.x)/K*6.2831853;
-    if (L < 0.05) continue;
-    float yr = 0.18;                                             // root, inside the body's rim
-    float hy = clamp((p.y - yr)/L, 0.0, 1.0);
-    float sway = (0.08*sin(hy*3.0 - t*2.4) + 0.04*sin(hy*6.0 - t*3.7 + h1*6.0))*hy;
-    float R = 1.10 + 0.10*hy*hy;                                 // hug the pan wall, tip leans out a touch
-    float da = atan(sin(th - ang - sway/R), cos(th - ang - sway/R))*rho;
-    float w = (0.17 + 0.05*h1)*pow(1.0 - hy, 0.85) + 0.004;
-    float d = length(vec2(da, (rho - R)*1.2)) - w;
-    d = max(d, max(p.y - (yr + L), (yr - 0.22) - p.y));           // capped: the root sits in the body
-    best = min(best, d);
+// Plain round eyes: a white, a small dark pupil, and an ink line that carries the expression.
+const vec2 WHITE = vec2(0.108, 0.132);
+float eyeShape(vec2 e, float side, float open, float low, float slant){
+  float x = e.x*side/WHITE.x;                               // -1 at the nose, 1 outside
+  float lid = WHITE.y*(mix(-1.0, 1.35, open) + 0.42*slant*x*(1.0 - smoothstep(0.95, 1.05, open)*0.7));
+  float cheek = WHITE.y*(-1.15 + 1.9*low*(1.0 - 0.45*x*x));
+  float round = (length(e/WHITE) - 1.0)*mix(WHITE.x, WHITE.y, smoothstep(0.0, 1.0, abs(e.y)/(abs(e.x) + abs(e.y) + 1e-4)));
+  return max(round, max(e.y - lid, cheek - e.y));
+}
+void eye(inout Pen f, vec2 q, float aa, float side){
+  bool L = side < 0.0;
+  float open = L ? uEyeA.x : uEyeA.y, low = L ? uEyeA.z : uEyeA.w, slant = L ? uEyeB.x : uEyeB.y, size = L ? uEyeB.z : uEyeB.w;
+  vec2 e = (q - vec2(EYE.x*side, EYE.y))/size; aa /= size;
+  if (abs(e.x) > 0.20 || abs(e.y) > 0.22) return;
+  vec3 ink = s2l(vec3(0.17, 0.045, 0.040)), white = s2l(vec3(1.0, 0.985, 0.93)), shade = s2l(vec3(0.86, 0.78, 0.86));
+  vec2 p = vec2(e.x*side, e.y); float x = p.x/0.112, ax = abs(x);
+  if (uMode.x > 0.5 || (open < 0.14 && uMode.y + uMode.z + uMode.w < 0.5)) {   // ^ ^ happy, or u u asleep
+    float up = uMode.x > 0.5 ? 1.0 : -0.62;
+    float y = up*(0.080*(1.0 - pow(ax, 2.2)) - 0.040), k = up*0.176*pow(ax, 1.2)/0.112;
+    lay(f, ink, in1(abs(e.y - y)/sqrt(1.0 + k*k) - 0.0135*(1.0 - 0.62*ax*ax), aa)*in1((ax - 1.0)*0.112, aa));
+    return;
   }
-  return best;
-}
-
-// flame arms: a tapered, curving limb from the body's side ending in a three-fingered hand
-uniform vec3 uArmS0; uniform vec3 uArmC0; uniform vec3 uArmH0; uniform vec3 uArmD0; uniform vec3 uArmP0; uniform vec3 uArmQ0;
-uniform vec3 uArmS1; uniform vec3 uArmC1; uniform vec3 uArmH1; uniform vec3 uArmD1; uniform vec3 uArmP1; uniform vec3 uArmQ1;
-uniform vec2 uArmG; uniform vec2 uArmE;
-float sdCone(vec3 p, vec3 a, vec3 b, float ra, float rb){
-  vec3 pa = p - a, ba = b - a;
-  float h = clamp(dot(pa, ba)/max(dot(ba, ba), 1e-6), 0.0, 1.0);
-  return length(pa - ba*h) - mix(ra, rb, h);
-}
-vec3 bez3(vec3 a, vec3 c, vec3 b, float t){ return mix(mix(a, c, t), mix(c, b, t), t); }
-float armSDF(vec3 p, vec3 S, vec3 C, vec3 H, vec3 D, vec3 P, vec3 Q, float g, float e){
-  if (e < 0.02) return 1e3;
-  float bound = length(p - bez3(S, C, H, 0.5)) - (length(H - S)*0.6 + 0.6);
-  if (bound > 0.25) return bound;
-  float d = 1e3;
-  vec3 a = S; float ra = 0.21*e;
-  for (int i = 1; i <= 5; i++) {
-    float t = float(i)/5.0;
-    vec3 b = bez3(S, C, H, t);
-    float rb = mix(0.21, 0.1, t)*e;
-    d = min(d, sdCone(p, a, b, ra, rb));
-    a = b; ra = rb;
+  if (uMode.w > 0.5) {                                     // > <
+    float d = min(dTaper(p, vec2(-0.078, 0.0), vec2(0.098, 0.070), 0.0145, 0.006), dTaper(p, vec2(-0.078, 0.0), vec2(0.098, -0.064), 0.0145, 0.005));
+    lay(f, ink, in1(d, aa));
+    return;
   }
-  d = smin(d, length(p - H) - 0.13*e, 0.06);
-  float L = 0.25*e;
-  // open: fingers fan out along the reach; grip: they curl down around what the hand holds
-  vec3 f1 = normalize(mix(D + P*0.8 + Q*0.15, D*0.3 + P*0.35 - Q*0.95, g));
-  vec3 f2 = normalize(mix(D - P*0.8 + Q*0.15, D*0.3 - P*0.35 - Q*0.95, g));
-  vec3 f3 = normalize(mix(D + Q*0.85, D*0.45 + Q*0.1, g));
-  d = smin(d, sdCone(p, H, H + f1*L, 0.062*e, 0.008), 0.045);
-  d = smin(d, sdCone(p, H, H + f2*L, 0.062*e, 0.008), 0.045);
-  d = smin(d, sdCone(p, H, H + f3*L*0.85, 0.062*e, 0.008), 0.045);
-  return d;
+  bool comic = uMode.y > 0.5 || uMode.z > 0.5;
+  float d = comic ? eyeShape(e, side, 1.1, 0.0, 0.0) : eyeShape(e, side, open, low, slant);
+  // one flat shadow under the lid, cut like a cel
+  vec2 se = e + vec2(-0.010, 0.026);
+  float ds = comic ? eyeShape(se, side, 1.1, 0.0, 0.0) : eyeShape(se, side, open, low, slant);
+  vec3 c = mix(shade, white, in1(ds, aa));
+  if (uMode.y > 0.5) {                                     // the world goes round
+    float l = length(e/WHITE), a = atan(e.y, e.x)*side + uMark2.z, dl = abs(fract(l*2.6 - a/6.2831853) - 0.5)/2.6*WHITE.x;
+    c = mix(c, ink, in1(dl - 0.0085, aa)*step(l, 0.95));
+  } else {
+    float sh = uMark2.y, pr = uMode.z > 0.5 ? 0.0165 : 0.0365*uIris.w*(1.0 + 0.62*sh);
+    vec2 g = (e - uIris.xy)/vec2(1.0, 1.10);
+    float pd = length(g) - pr;
+    vec3 dark = mix(ink*0.55, s2l(vec3(0.42, 0.13, 0.05)), in1(length(g - vec2(0.0, -pr*1.05)) - pr*0.92, aa)*step(0.02, pr));
+    c = mix(c, dark, in1(pd, aa));
+    vec2 wob = sh*0.004*vec2(sin(uMark2.w*2.3), cos(uMark2.w*3.1));
+    c = mix(c, vec3(1.0), in1(length(g - vec2(-0.36, 0.40)*pr - wob) - pr*0.30, aa));
+    c = mix(c, vec3(1.0), in1(length(g - vec2(0.42, -0.40)*pr + wob) - pr*0.16, aa)*step(0.3, sh));
+  }
+  lay(f, c, in1(d, aa));
+  float w = 0.0052 + 0.0050*smoothstep(-0.02, 0.11, e.y) + (comic ? 0.0 : 0.0045*(1.0 - smoothstep(0.70, 0.98, open))*smoothstep(-0.02, 0.05, e.y));
+  lay(f, ink, in1(abs(d) - w, aa*1.1));
 }
 
-// < 0 inside the fire; m = distance to the mound (for the face)
-float field(vec3 p, out float m){
-  vec3 q = p - uBody;
-  m = sdEll(q, uBodyR);
-  float f = smin(m, tongues(p), 0.24);                          // one continuous flame body
-  f = smin(f, armSDF(p, uArmS0, uArmC0, uArmH0, uArmD0, uArmP0, uArmQ0, uArmG.x, uArmE.x), 0.14);
-  f = smin(f, armSDF(p, uArmS1, uArmC1, uArmH1, uArmD1, uArmP1, uArmQ1, uArmG.y, uArmE.y), 0.14);
-  // gentle rising noise: the surface flickers but never breaks apart
-  float t = uTime;
-  vec3 np = vec3(p.x*0.42, p.y*0.21 - t*0.27, p.z*0.42);
-  float n = nz(np)*0.65 + nz(np*2.1 + vec3(0.31, -t*0.2, 0.17))*0.35;
-  float up = clamp((p.y - 0.1)/1.0, 0.0, 1.0);
-  float calm = smoothstep(0.2, 0.7, q.z/uBodyR.z)*smoothstep(0.3, -0.1, q.y)*(1.0 - smoothstep(0.55, 0.95, abs(q.x)/uBodyR.x));
-  f += (n - 0.5)*2.0*mix(0.035 + 0.07*up, 0.012, calm);
-  // flames wrap around the pan, never into it
-  if (p.y > uPan.y - 0.07) f = max(f, 1.06 - length(p.xz - uPan.xz));
+void brow(inout Pen f, vec2 q, float aa, float side){
+  bool L = side < 0.0;
+  float ang = L ? uBrow.x : uBrow.z, up = L ? uBrow.y : uBrow.w;
+  vec2 p = q - vec2(EYE.x*side, EYE.y + 0.190 + up);
+  p = rot2(vec2(p.x*side, p.y), -ang)/vec2(0.112, 1.0);    // x: -1 at the nose, 1 outside
+  float arch = 0.026*(1.0 - p.x*p.x);
+  float th = 0.017*pow(clamp(1.0 - (p.x + 1.0)*0.5, 0.0, 1.0), 0.55)*smoothstep(-1.10, -0.86, p.x) + 0.004;
+  // it's a lick of flame: a second point breaks off the top
+  float lick = 0.013*exp(-pow((p.x - 0.15)/0.20, 2.0))*step(p.x, 0.34);
+  float d = max((p.y - arch) - th - lick, -(p.y - arch) - th*0.8);
+  float a = in1(d, aa)*in1((abs(p.x) - 1.0)*0.112, aa);
+  lay(f, s2l(vec3(0.66, 0.225, 0.045)), a);
+}
+
+void mouth(inout Pen f, vec2 q, float aa){
+  vec3 ink = s2l(vec3(0.20, 0.045, 0.035));
+  float W = 0.125*uMouthA.x, S = uMouthA.y, O = uMouthA.z, R = uMouthA.w;
+  vec2 m = rot2(q - LIPS - vec2(0.030*uMouthB.x, 0.0), -0.16*uMouthB.x);
+  if (abs(m.x) > W + 0.08 || m.y > 0.24 || m.y < -0.38) return;
+  float x = m.x/W, c = clamp(x, -1.0, 1.0), bow = sqrt(max(1.0 - c*c, 0.0));
+  float base = 0.055*S*(c*c - 0.40) + 0.014*uMouthB.y*sin(c*8.6 + uMark2.w) + 0.006*sin(c*3.0 + uMark2.w*0.7);
+  float yt = base + O*0.080*bow*R, yb = base - O*mix(0.145*pow(bow, 1.15), 0.080*bow, R);
+  float k = 0.110*S*c/W, sl = sqrt(1.0 + k*k);
+  float ends = in1((abs(x) - 1.0)*W, aa);
+  if (O > 0.05) {
+    float in2 = in1((m.y - yt)/sl, aa)*in1(yb - m.y, aa)*ends;
+    vec3 col = mix(s2l(vec3(0.56, 0.10, 0.08)), s2l(vec3(0.30, 0.03, 0.05)), smoothstep(-0.002, 0.002, m.y - mix(yb, yt, 0.55)));
+    float hT = 0.052*min(O, 1.4) + 0.010;
+    vec2 tq = (m - vec2(0.012, (base - O*mix(0.145, 0.080, R)) + 0.006))/vec2(W*0.62, hT);
+    float tongue = in1((length(tq) - 1.0)*hT, aa);
+    col = mix(col, s2l(vec3(0.96, 0.40, 0.33)), tongue);
+    col = mix(col, s2l(vec3(1.0, 0.62, 0.52)), in1((length(tq - vec2(-0.25, 0.30)) - 0.30)*hT, aa)*tongue);
+    col = mix(col, s2l(vec3(0.74, 0.20, 0.20)), in1(abs(tq.x - 0.05)*W*0.62 - 0.0022, aa)*tongue*step(tq.y, 0.72));
+    float tooth = 0.024*uMouthB.z*pow(bow, 0.6);
+    float dT = yt - m.y - tooth;
+    col = mix(col, s2l(vec3(0.84, 0.72, 0.72)), in1(dT - 0.005, aa)*step(0.2, uMouthB.z));
+    col = mix(col, s2l(vec3(1.0, 0.97, 0.90)), in1(dT, aa)*step(0.2, uMouthB.z));
+    if (uMouthB.z > 1.5) {                                  // clenched: teeth all the way down, and the line they meet on
+      float meet = mix(yb, yt, 0.50) + 0.004*sin(c*17.0);
+      col = mix(s2l(vec3(1.0, 0.97, 0.90)), s2l(vec3(0.84, 0.74, 0.76)), smoothstep(-aa, aa, m.y - yt + 0.012));
+      col = mix(col, ink, in1(abs(m.y - meet) - 0.0030, aa));
+      col = mix(col, ink, in1(abs(fract(c*2.5 + 0.5) - 0.5)*W/2.5 - 0.0018, aa)*0.75);
+    }
+    lay(f, col, in2);
+    lay(f, ink, in1(abs(m.y - yb) - (0.0050 + 0.0030*bow), aa*1.3)*ends*step(0.10, bow));
+  }
+  if (uMouthB.w > 0.3) {                                    // one little fang, over the lip line
+    float at = 0.50*W*(uMouthB.x < 0.0 ? -1.0 : 1.0), fy = 0.055*S*(0.25 - 0.40) + O*0.080*0.866*R;
+    vec2 g = m - vec2(at, fy);
+    float h = 0.040, w = 0.019*(1.0 + g.y/h), d = max(abs(g.x + 0.12*g.y) - w, max(g.y, -h - g.y));
+    lay(f, ink, in1(d - 0.0055, aa));
+    lay(f, s2l(vec3(1.0, 0.97, 0.90)), in1(d, aa));
+  }
+  float w = 0.0080*(0.50 + 0.80*bow);
+  lay(f, ink, in1(abs(m.y - yt)/sl - w, aa)*ends);
+  for (int i = 0; i < 2; i++) {                             // the corners dig in
+    float sd = i == 0 ? -1.0 : 1.0;
+    vec2 cpt = vec2(W*sd, 0.055*S*0.60 + 0.014*uMouthB.y*sin(8.6*sd + uMark2.w));
+    lay(f, ink, in1(dTaper(m, cpt, cpt + vec2(0.017*sd, 0.019*S - 0.004), 0.0062, 0.0008), aa)*step(R, 0.5));
+  }
+}
+
+void marks(inout Pen f, vec2 q, float aa){
+  vec3 ink = s2l(vec3(0.20, 0.045, 0.035)), water = s2l(vec3(0.86, 0.95, 1.0)), deep = s2l(vec3(0.42, 0.58, 0.86));
+  // blush: a rosy glow high on his cheeks. It has no edge, and the fire still shows through it.
+  vec2 ck = (vec2(abs(q.x), q.y) - vec2(0.400, -0.080))/vec2(0.115, 0.066);
+  f.col = mix(f.col, s2l(vec3(1.0, 0.31, 0.16)), 0.74*uMark.x*exp(-dot(ck, ck)));
+  if (uMark.y > 0.3) {                                      // sweat, beading and sliding down the temple
+    float t = fract(uMark2.w*0.16), s = smoothstep(0.0, 0.18, t)*(1.0 - smoothstep(0.88, 1.0, t));
+    vec2 p = (q - vec2(0.545, 0.215 - 0.17*t*t))/max(s, 0.05);
+    float d = min(length(p) - 0.037, dTaper(p, vec2(0.0, 0.008), vec2(0.0, 0.092), 0.034, 0.0));
+    lay(f, deep, in1(d - 0.0065, aa)*step(0.1, s));
+    lay(f, water, in1(d, aa)*step(0.1, s));
+    lay(f, vec3(1.0), in1(length(p - vec2(-0.012, 0.008)) - 0.010, aa)*step(0.1, s));
+  }
+  if (uMark.z > 0.3) {                                      // the popping vein
+    vec2 p = abs(rot2(q - vec2(0.50, 0.255), 0.35))/(1.0 + 0.12*sin(uMark2.w*3.0));
+    float d = abs(length(p - vec2(0.062)) - 0.044) - 0.0072;
+    d = max(d, max(p.x, p.y) - 0.060);
+    lay(f, s2l(vec3(0.76, 0.05, 0.05)), in1(d, aa));
+  }
+  if (uMark.w > 0.3) {                                      // drool
+    float W = 0.125*uMouthA.x, len = 0.050 + 0.030*sin(uMark2.w*0.8);
+    vec2 p = q - LIPS - vec2(-W*0.80, 0.020*uMouthA.y);
+    float d = min(dTaper(p, vec2(0.0), vec2(-0.004, -len), 0.010, 0.013), length(p - vec2(-0.004, -len - 0.008)) - 0.019);
+    lay(f, deep, in1(d - 0.0055, aa));
+    lay(f, water, in1(d, aa));
+    lay(f, vec3(1.0), in1(length(p - vec2(-0.010, -len - 0.004)) - 0.0055, aa));
+  }
+  if (uMark2.x > 0.3) {                                     // the sleeper's bubble breathes in and out
+    float r = 0.060 + 0.055*(0.5 + 0.5*sin(uMark2.w*0.9));
+    vec2 p = q - vec2(0.028 + r*0.75, -0.115 - r*0.45);
+    float d = length(p) - r;
+    f.col = mix(f.col, mix(f.col, s2l(vec3(0.80, 0.92, 1.0)), 0.55), in1(d, aa)); f.mask = max(f.mask, 0.8*in1(d, aa));
+    lay(f, s2l(vec3(0.33, 0.45, 0.72)), in1(abs(d) - 0.0050, aa));
+    lay(f, vec3(1.0), in1((length((rot2(p - r*vec2(-0.42, 0.42), 0.78))/vec2(0.30, 0.15)) - r)*0.15, aa));
+    lay(f, vec3(1.0), in1(length(p - r*vec2(0.42, -0.42)) - r*0.09, aa));
+  }
+}
+
+Pen drawFace(vec3 under, vec2 q0, float aa){
+  Pen f = Pen(under, 0.0);
+  vec2 q = rot2(q0 - uFaceT.yz - vec2(0.0, -0.08), -uFaceT.x) + vec2(0.0, -0.08);
+  marks(f, q, aa);
+  mouth(f, q, aa);
+  eye(f, q, aa, -1.0); eye(f, q, aa, 1.0);
+  brow(f, q, aa, -1.0); brow(f, q, aa, 1.0);
   return f;
 }
+"#;
 
-void main(){
-  vec3 ro = uCam, rd = normalize(vW - uCam);
-  vec3 inv = 1.0/rd;
-  vec3 ta = (uBoxMin - ro)*inv, tb = (uBoxMax - ro)*inv;
-  vec3 tmin = min(ta, tb), tmax = max(ta, tb);
-  float tn = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
-  float tf = min(min(tmax.x, tmax.y), tmax.z);
-  if (tf <= tn) discard;
-  float t = tn, tp = tn, m = 1.0, f = 1.0;
-  bool hit = false;
-  for (int i = 0; i < 80; i++) {
-    f = field(ro + rd*t, m);
-    if (f < 0.0) { hit = true; break; }
-    tp = t;
-    t += max(f*0.5, 0.012);
-    if (t > tf) break;
-  }
-  if (!hit) discard;
-  for (int i = 0; i < 5; i++) {                 // refine the crossing
-    float tm = 0.5*(tp + t);
-    if (field(ro + rd*tm, m) < 0.0) t = tm; else tp = tm;
-  }
-  vec3 p = ro + rd*t;
-  field(p, m);
-
-  // colour bands follow each tongue: sample how deep we are just behind the surface
-  float mm;
-  float depth = -(field(p + rd*0.05, mm) + field(p + rd*0.12, mm) + field(p + rd*0.21, mm))/3.0;
-  float inner = nz(vec3(p.x*0.5, p.y*0.24 - uTime*0.33, p.z*0.5) + 0.5);
-  float heat = smoothstep(0.0, 0.2, depth)*0.55 + smoothstep(0.56, 0.76, inner)*0.14
-             - clamp((p.y - 0.6)/1.2, 0.0, 1.0)*0.26 + 0.28 + uFlare*0.06;
-  {
-    vec3 qc = (p - uBody)/uSquash;
-    vec2 fqc = vec2(dot(qc, uFaceR), dot(qc, uFaceU)) - vec2(-0.05, -0.68);
-    float frontc = smoothstep(0.0, 0.3, dot(normalize(qc/(uBodyR*uBodyR)), uFaceF));
-    heat += 0.24*exp(-dot(fqc, fqc)/0.12)*frontc;
-  }
-  vec3 col = fireRamp(clamp(heat, 0.0, 1.0))*0.9;
-
-  // painted face on the calm front of the mound
-  vec3 ql = (p - uBody)/uSquash;
-  vec2 fq = vec2(dot(ql, uFaceR), dot(ql, uFaceU));
-  vec3 nE = normalize(ql/(uBodyR*uBodyR));
-  float front = smoothstep(0.1, 0.35, dot(nE, uFaceF))*(1.0 - smoothstep(0.035, 0.07, abs(m)));
-  float aa = length(fwidth(fq))*0.75 + 1e-5;
-  vec4 face = drawFace(fq, aa);
-  face.a *= front;
-  col = mix(col, face.rgb, face.a);
-
-  // some transparency, like the film: thin tongues and the flame tips let the pan rim, the handle and
-  // the food show through; the body and the painted face stay solid
-  float thick = smoothstep(0.02, 0.2, depth);
-  float a = mix(0.5, 0.97, thick)*(1.0 - 0.3*smoothstep(0.6, 1.4, p.y));
-  // where the flame passes in front of the pan, the pan shows through it (never around the face)
-  {
-    vec2 o2 = p.xz - uPan.xz, d2 = rd.xz;
-    float qa = dot(d2, d2), qb = 2.0*dot(o2, d2), qc = dot(o2, o2) - 1.06*1.06;
-    float disc = qb*qb - 4.0*qa*qc;
-    float over = 0.0;
-    if (disc > 0.0 && rd.y < -0.01) {
-      float s1 = (-qb - sqrt(disc))/(2.0*qa), s2 = (-qb + sqrt(disc))/(2.0*qa);
-      float sTop = (uPan.y + 0.24 - p.y)/rd.y, sBot = (uPan.y - 0.03 - p.y)/rd.y;
-      over = step(max(max(s1, sTop), 0.0), min(s2, sBot));
-    }
-    float faceZone = (1.0 - smoothstep(0.4, 0.58, length(fq - vec2(-0.05, -0.68))))*smoothstep(0.0, 0.3, dot(nE, uFaceF));
-    a *= 1.0 - 0.42*over*(1.0 - faceZone);
-  }
-  a = mix(a, 1.0, face.a);
-  // the flame is light: where it is see-through it keeps its glow and only lets the background show
-  float lum = mix(a, 1.0, 0.6);
-
-  vec4 clip = uViewProj*vec4(p, 1.0);
-  gl_FragDepth = clamp(clip.z/clip.w*0.5 + 0.5, 0.0, 1.0);
-  o = vec4(col*lum, a);
-  oG = vec4(col*(0.5 - 0.1*uFlare)*(1.0 - face.a), a);
-}"#
-    )
-}
-
-/// Ghibli-style steam: soft white puffs that billow up a curling column and thin out.
+/// Steam: silky threads that rise, swing wider and thin away.
 pub fn steam_vs() -> String {
     format!(
         "{HEAD}{}",
@@ -675,197 +852,26 @@ uniform float uTime; uniform float uSeed; uniform float uOpacity; uniform float 
 in vec2 vUv; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   vec2 p = vec2((vUv.x - 0.5)*uAspect, vUv.y);
-  float t = uTime*0.33 + uSeed*7.0;
-  // wispy warp
-  p.x += 0.06*snoise(vec3(p*2.2 - vec2(0.0, t*0.8), uSeed));
-  float a = 0.0;
-  for (int i = 0; i < 7; i++) {
-    float fi = float(i);
-    float life = fract(t*0.55 + fi/7.0);
-    float yy = 0.04 + life*0.92;
-    float xx = (0.04 + 0.08*life)*sin(life*5.5 + uSeed*3.0 + fi*1.9);
-    float r = 0.05 + 0.12*life;
-    vec2 d = p - vec2(xx, yy);
-    float ang = atan(d.y, d.x);
-    float rr = r*(1.0 + 0.08*sin(ang*3.0 + t*2.0 + fi) + 0.035*sin(ang*5.0 - t*1.3));
-    float dd = length(d)/rr;
-    float puff = 1.0 - smoothstep(0.25, 1.0, dd);
-    float fade = smoothstep(0.08, 0.3, life) * (1.0 - smoothstep(0.5, 1.0, life));
-    a = max(a, puff*fade*(0.8 + 0.4*(1.0 - dd)));
+  float t = uTime*0.42, y = vUv.y, a = 0.0, ph = uSeed*4.0;
+  // threads that swing wider, spread and thin out as they climb, folding over each other like silk
+  float swing = (0.02 + 0.15*y)*sin(y*5.6 - t*3.0 + ph) + 0.03*y*sin(y*13.0 - t*5.2 + ph);
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i), n = snoise(vec3(y*1.7 - t*1.3 + fi*3.0, ph + fi, t*0.35));
+    float c = swing + (fi - 1.0)*(0.018 + 0.10*y) + 0.07*y*n, w = 0.010 + 0.075*y;
+    float d = (p.x - c)/w, side = i == 1 ? 1.0 : -1.0;
+    a += exp(-d*d*(d*side > 0.0 ? 2.2 : 0.55))*(0.55 + 0.45*n)*(1.0 - 0.25*fi);   // one edge crisp, one feathered
   }
-  a *= smoothstep(0.5, 0.36, abs(vUv.x - 0.5)) * smoothstep(1.0, 0.8, vUv.y);
-  o = vec4(vec3(1.0), a*uOpacity);
+  a *= smoothstep(0.02, 0.20, y)*(1.0 - smoothstep(0.45, 0.95, y));
+  // warm where the fire lights it from below, moonlit above
+  vec3 c = mix(s2l(vec3(1.0, 0.80, 0.62)), s2l(vec3(0.72, 0.74, 0.90)), smoothstep(0.10, 0.60, y));
+  o = vec4(c, clamp(a, 0.0, 1.0)*uOpacity);
   oG = vec4(0.0);
 }"#
     )
 }
 
-/// Pan floor: amber bacon grease strewn with crisp brown bits (thickest around the bacon), a few
-/// popping bubbles, and a gloss that catches the key light and the fire.
-pub fn oil_fs() -> String {
-    format!(
-        "{HEAD}{COMMON}{LIGHTS}{}",
-        r#"
-uniform float uTime; uniform vec4 uS0; uniform vec4 uS1; uniform vec4 uS2; uniform vec3 uHL; uniform vec3 uHW;
-uniform float uBoost;
-in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
-layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-float strip(vec2 p, vec4 s, float hl, float hw){
-  vec2 d = p - s.xy; vec2 dir = s.zw; vec2 q = vec2(dot(d, dir), dot(d, vec2(-dir.y, dir.x)));
-  vec2 e = abs(q) - vec2(hl, hw);
-  return length(max(e, 0.0)) + min(max(e.x, e.y), 0.0);
-}
-// one crumb per jittered cell: a rough nugget lit from the key side, with a short shadow
-void crumbs(inout vec3 col, vec2 p, float scale, float dens, float seed){
-  vec2 g = p*scale + seed*vec2(5.3, 1.7);
-  vec2 id = floor(g), f = fract(g);
-  vec3 h = hash3(id + seed*13.0);
-  if (h.z > dens) return;
-  vec2 d = f - (0.32 + 0.36*h.xy);
-  float a = atan(d.y, d.x);
-  float rr = (0.10 + 0.13*fract(h.z*23.1))*(1.0 + 0.28*sin(3.0*a + h.x*6.3) + 0.14*sin(6.0*a + h.y*6.3));
-  float len = length(d);
-  float aa = length(fwidth(g))*0.6;
-  float m = 1.0 - smoothstep(rr - aa, rr + aa, len);
-  float sh = (1.0 - smoothstep(rr - aa, rr + aa, length(d + uKeyDir.xz*rr*0.9)))*(1.0 - m);
-  vec2 q = d/max(rr, 1e-3);
-  vec3 nn = normalize(vec3(q.x, 0.6*sqrt(max(1.0 - dot(q, q), 0.0)) + 0.35, q.y));
-  float tone = smoothstep(-0.05, 0.75, dot(nn, uKeyDir));
-  vec3 crumb = mix(s2l(vec3(0.24, 0.11, 0.04)), s2l(vec3(0.78, 0.53, 0.25)), tone);
-  crumb = mix(crumb, s2l(vec3(0.16, 0.07, 0.03)), step(0.72, fract(h.z*57.3))*0.6);
-  col = mix(col, col*0.45, sh*0.7);
-  col = mix(col, crumb, m);
-}
-void main(){
-  vec2 p = vL.xz;
-  float r = length(p);
-  float m1 = snoise(vec3(p*3.2, uTime*0.06));
-  float m2 = snoise(vec3(p*9.0 + 3.0, uTime*0.10));
-  vec3 col = mix(s2l(vec3(0.20, 0.105, 0.045)), s2l(vec3(0.40, 0.23, 0.09)), clamp(0.5 + 0.35*m1 + 0.15*m2, 0.0, 1.0));
-  col = mix(col, s2l(vec3(0.11, 0.065, 0.035)), smoothstep(0.64, 0.9, r)*0.55);
-  float db = min(min(strip(p, uS0, uHL.x, uHW.x), strip(p, uS1, uHL.y, uHW.y)), strip(p, uS2, uHL.z, uHW.z));
-  float nearBacon = 1.0 - smoothstep(0.0, 0.26, db);
-  col = mix(col, s2l(vec3(0.50, 0.30, 0.11)), nearBacon*0.35);
-  float grit = 0.30 + 0.45*nearBacon + 0.18*smoothstep(0.55, 0.85, r);
-  crumbs(col, p, 24.0, grit, 1.0);
-  crumbs(col, p, 43.0, grit*0.9, 2.0);
-  float dens = nearBacon*0.62 + smoothstep(0.67, 0.93, r)*0.19 + 0.03;
-  dens = min(dens*(1.0 + uBoost), 1.0);
-  // Each bubble stays in its own jittered cell, avoiding nine neighbour tests.
-  vec2 g = p*18.0; vec2 id = floor(g); vec2 f = fract(g);
-  vec3 h = hash3(id);
-  if (h.z < dens) {
-    vec2 c = 0.27 + 0.46*h.xy;
-    float life = fract(uTime*(0.35 + 0.55*h.x)*(1.0 + uBoost) + h.y*7.0);
-    float rad = 0.25*sqrt(max(sin(life*3.14159), 0.0))*(0.55 + 0.45*fract(h.z*13.7));
-    float d = length(f - c);
-    float fill = 1.0 - smoothstep(rad - 0.055, rad, d);
-    float ring = (1.0 - smoothstep(0.02, 0.065, abs(d - rad))) * step(0.05, rad);
-    float hi = 1.0 - smoothstep(0.0, 0.07, length(f - c - vec2(-0.30, 0.32)*rad));
-    col = mix(col, s2l(vec3(0.71, 0.51, 0.27)), fill*0.48);
-    col = mix(col, s2l(vec3(0.20, 0.10, 0.05)), ring*0.42);
-    col = mix(col, s2l(vec3(1.0, 0.91, 0.72)), hi*fill*0.65);
-  }
-  // gloss: a rippled glint of the key light, and the fire's glow at grazing angles
-  vec3 n = normalize(vN); vec3 v = normalize(uCam - vW); vec3 hh = normalize(uKeyDir + v);
-  col += smoothstep(0.978, 0.994, dot(n, hh) + 0.006*m2)*0.3*uKeyCol;
-  col *= uKeyCol*0.9 + uAmbTop*0.6;
-  col += s2l(vec3(1.0, 0.55, 0.22))*pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0)*0.18;
-  o = vec4(col, 1.0);
-  oG = vec4(0.0);
-}"#
-    )
-}
-
-/// Hearth ash, painted: lumpy grey-beige drifts strewn with cinders and pale stones that catch the key
-/// light and throw short shadows. Warm around the fire, dark where the logs sit in it.
-pub fn ground_fs() -> String {
-    format!(
-        "{HEAD}{COMMON}{LIGHTS}{BUMP}{}",
-        r#"
-uniform float uTime; uniform float uFlare; uniform float uFlicker;
-uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR; uniform float uLogH; uniform float uBurn;
-in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
-layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-float segDist(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; float h = clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0); return length(pa - ba*h); }
-// one stone per jittered cell (no neighbour search), sized so it and its shadow stay inside the cell;
-// pale sets how many are ash-white rather than cinder, amt how strongly they read
-void stones(inout vec3 col, inout float hgt, vec2 p, float scale, float dens, float seed, float pale, float amt){
-  vec2 g = p*scale + seed*vec2(7.1, 3.3);
-  vec2 id = floor(g), f = fract(g);
-  vec3 h = hash3(id + seed*17.0);
-  if (h.z > dens) return;
-  vec2 d = f - (0.36 + 0.28*h.xy);
-  float a = atan(d.y, d.x);
-  float rr = (0.07 + 0.10*fract(h.z*31.7))*(1.0 + 0.17*sin(3.0*a + h.x*6.3) + 0.08*sin(5.0*a + h.y*6.3));
-  float len = length(d);
-  float aa = length(fwidth(g))*0.7;
-  float m = 1.0 - smoothstep(rr - aa, rr + aa, len);
-  float sh = (1.0 - smoothstep(rr*0.9 - aa, rr*1.05 + aa, length(d + uKeyDir.xz*rr*0.8)))*(1.0 - m);
-  vec2 q = d/max(rr, 1e-3);
-  vec3 nn = normalize(vec3(q.x, 0.7*sqrt(max(1.0 - dot(q, q), 0.0)) + 0.3, q.y));
-  float tone = smoothstep(-0.1, 0.7, dot(nn, uKeyDir));
-  vec3 stone = fract(h.z*57.3) < pale
-    ? mix(s2l(vec3(0.44, 0.40, 0.34)), s2l(vec3(0.76, 0.71, 0.62)), tone)
-    : mix(s2l(vec3(0.10, 0.085, 0.075)), s2l(vec3(0.40, 0.35, 0.30)), tone);
-  col = mix(col, col*0.55, sh*0.7*amt);
-  col = mix(col, stone, m*amt);
-  hgt += m*0.004;
-}
-void main(){
-  vec2 p = vW.xz;
-  float warp = snoise(vec3(p*0.7, 7.0));
-  vec2 q = p + warp*vec2(0.14, 0.09);
-  float broad = fbm(vec3(q*0.55, 1.3));
-  float mid = snoise(vec3(q*2.3, 4.1));
-  float fine = snoise(vec3(q*6.0, 9.0));
-  float speck = snoise(vec3(p*17.0, 2.0));
-  vec3 ashLight = s2l(vec3(0.76, 0.70, 0.59));
-  vec3 ashMid = s2l(vec3(0.60, 0.54, 0.44));
-  vec3 ashDark = s2l(vec3(0.39, 0.34, 0.28));
-  vec3 soot = s2l(vec3(0.20, 0.17, 0.15));
-  vec3 base = mix(ashMid, ashLight, smoothstep(-0.15, 0.45, broad + 0.2*mid));
-  base = mix(base, ashDark, smoothstep(0.15, 0.65, -broad - 0.35*mid)*0.7);
-  base = mix(base, soot, smoothstep(0.55, 0.85, -mid - 0.3*fine)*0.45);
-  base *= 0.94 + 0.06*speck;
-  // soft drifts: a gentle relief the light rakes across
-  float hgt = 0.030*mid + 0.012*fine + 0.0015*speck;
-  // soot and spent charcoal where the fire has burned in this spot for a long time
-  float hearthD = length(p/vec2(1.35, 1.2)) + 0.35*mid + 0.15*fine;
-  float sooty = (1.0 - smoothstep(0.95, 2.4, hearthD))*mix(0.3, 1.0, uBurn);
-  base = mix(base, s2l(vec3(0.17, 0.15, 0.14)), sooty*0.6);
-  stones(base, hgt, p, 2.3, 0.22, 1.0, 0.30, 1.0);
-  stones(base, hgt, p, 4.9, 0.34, 2.0, 0.25, 0.85);
-  stones(base, hgt, p, 11.0, 0.40, 3.0, 0.30, 0.6);
-  stones(base, hgt, p, 7.3, 0.6*sooty, 4.0, 0.0, 0.9);
-  // a few embers still glowing in the ash right at the logs' feet
-  vec2 eg = p*16.0; vec3 eh = hash3(floor(eg) + 91.0);
-  float ec = length(fract(eg) - 0.3 - 0.4*eh.xy);
-  float emberAsh = (1.0 - smoothstep(0.05, 0.13, ec))*step(eh.z, 0.10)*(1.0 - smoothstep(0.85, 1.25, hearthD))
-                 *(0.5 + 0.5*sin(uTime*(1.1 + eh.x) + eh.y*6.3))*uFlicker*smoothstep(0.35, 0.8, uBurn);
-  vec3 nb = bumped(normalize(vN), vW, hgt);
-  float lam = clamp(dot(nb, uKeyDir)/max(uKeyDir.y, 0.1), 0.35, 1.25);
-  // the logs sit down in the ash: a tight contact shadow, and their cast shadow away from the key light
-  float dl = min(segDist(p, uLog0.xy, uLog0.zw) - uLogR.x, segDist(p, uLog1.xy, uLog1.zw) - uLogR.y);
-  vec2 throwDir = uKeyDir.xz/max(uKeyDir.y, 0.2)*uLogH;
-  float ds = min(segDist(p + throwDir, uLog0.xy, uLog0.zw) - uLogR.x*1.1,
-                 segDist(p + throwDir*0.85, uLog1.xy, uLog1.zw) - uLogR.y*1.1);
-  float occ = mix(0.42, 1.0, smoothstep(-0.03, 0.17, dl))*mix(0.58, 1.0, smoothstep(-0.02, 0.10, ds));
-  vec3 col = base*(uKeyCol*0.85*lam + uAmbTop*0.5)*occ;
-  float d = length(vW.xz - uFirePos.xz);
-  float glow = pow(clamp(1.0 - d/3.4, 0.0, 1.0), 2.0)*(1.0 + 0.35*uFlare)*uFlicker;
-  col += base*uFireCol*glow*0.85*mix(0.45, 1.0, occ);
-  col += uFireCol*pow(clamp(1.0 - d/1.9, 0.0, 1.0), 3.0)*0.05*uFlicker;
-  vec3 emberCol = s2l(vec3(1.0, 0.36, 0.08))*emberAsh;
-  col += emberCol*1.5;
-  col = mix(col, uFogCol, smoothstep(uFog.x, uFog.y, length(uCam - vW)));
-  o = vec4(col, 1.0);
-  oG = vec4(emberCol*0.9, 0.0);
-}"#
-    )
-}
-
-/// Point sprites: 0 embers, 1 oil sparks, 2 poke burst, 3 grease beads on the bacon.
+/// Point sprites, drawn as shapes rather than soft dots: 0 embers (little lozenges), 1 fat spitting,
+/// 2 poke burst and 1 both four-point stars, 3 grease beads on the bacon.
 pub fn points_vs() -> String {
     format!(
         "{HEAD}{}",
@@ -873,27 +879,29 @@ pub fn points_vs() -> String {
 layout(location=0) in vec4 aA; layout(location=1) in vec4 aB;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj;
 uniform float uTime; uniform float uScale; uniform float uMode; uniform float uBurst; uniform float uHide; uniform vec3 uBurstOff;
-out float vLife; out float vAlpha;
+out float vLife; out float vAlpha; out float vSpin;
 void main(){
-  vec3 p; float life = 0.0; float size = 0.0; vAlpha = 1.0;
+  vec3 p; float life = 0.0; float size = 0.0; vAlpha = 1.0; vSpin = aB.z;
   if (uMode < 0.5) {
-    life = fract(uTime*aB.x*0.3 + aA.w);
-    p = aA.xyz + vec3(sin(life*6.0 + aB.z)*0.22, life*aB.y, cos(life*4.0 + aB.z)*0.14);
-    size = 0.03*(1.0 - life);
-    vAlpha = smoothstep(0.0, 0.1, life)*(1.0 - life);
+    life = fract(uTime*aB.x*0.5 + aA.w);
+    // carried up on the hot air, wandering more as it cools
+    float w = life*life*0.45 + 0.05;
+    p = aA.xyz*vec3(1.0 - 0.25*life, 1.0, 1.0 - 0.25*life) + vec3(sin(life*9.0 + aB.z)*w, (life + 0.6*life*(1.0 - life))*aB.y, cos(life*7.0 + aB.z*2.0)*w);
+    size = 0.085*(1.0 - 0.7*life)*(0.4 + fract(aB.z*7.0));
+    vAlpha = smoothstep(0.0, 0.06, life)*(1.0 - smoothstep(0.7, 1.0, life))*(0.65 + 0.35*sin(uTime*(17.0 + aB.z*3.0) + aB.z*9.0));
+    vSpin = 1.571 + cos(life*9.0 + aB.z)*w*2.2;
   } else if (uMode < 1.5) {
     life = fract(uTime/aB.x + aA.w);
     float k = life/0.3;
     p = aA.xyz + vec3(aB.z*k, aB.y*4.0*k*(1.0 - k), aB.w*k);
-    size = (k < 1.0 ? 0.016 : 0.0)*(1.0 - uHide);
-    vAlpha = 1.0 - 0.6*k;
+    size = (k < 1.0 ? 0.040 : 0.0)*(1.0 - uHide)*(1.0 - 0.6*k);
   } else if (uMode < 2.5) {
     float age = uTime - uBurst;
     life = clamp(age/(0.7 + aB.x*1.5), 0.0, 1.0);
     vec3 v = vec3(cos(aB.z)*aB.y*0.55, 2.1 + aB.y*0.8, sin(aB.z)*aB.y*0.45);
     p = aA.xyz + uBurstOff + v*age + vec3(0.0, -2.3, 0.0)*age*age*0.5;
-    size = (age >= 0.0 && age < 2.5) ? 0.045*(1.0 - life) : 0.0;
-    vAlpha = 1.0 - life;
+    size = (age >= 0.0 && age < 2.5) ? 0.090*(1.0 - life) : 0.0;
+    vSpin = aB.z + life*4.0;
   } else {
     life = fract(uTime/aB.x + aA.w);
     float s = life < 0.4 ? sin(life/0.4*3.14159) : 0.0;
@@ -913,21 +921,29 @@ pub fn points_fs() -> String {
         "{HEAD}{}",
         r#"
 uniform float uMode;
-in float vLife; in float vAlpha; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+in float vLife; in float vAlpha; in float vSpin; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   vec2 c = gl_PointCoord - 0.5; float d = length(c);
   if (uMode > 2.5) {
-    float body = 1.0 - smoothstep(0.40, 0.5, d);
+    float body = 1.0 - smoothstep(0.42, 0.5, d);
     if (body < 0.01) discard;
-    float rim = smoothstep(0.26, 0.44, d);
-    float hi = 1.0 - smoothstep(0.0, 0.13, length(c - vec2(-0.13, -0.13)));
-    vec3 col = mix(vec3(0.92, 0.72, 0.46), vec3(0.36, 0.14, 0.05), rim);
-    col = mix(col, vec3(1.0), hi);
-    o = vec4(col, body*0.95);
+    float rim = smoothstep(0.34, 0.40, d);
+    float hi = 1.0 - smoothstep(0.10, 0.15, length(c - vec2(-0.14, -0.14)));
+    vec3 col = mix(vec3(0.95, 0.60, 0.30), vec3(0.24, 0.06, 0.03), rim);
+    col = mix(col, vec3(1.0, 0.97, 0.88), hi);
+    o = vec4(col, body);
     oG = vec4(0.0);
   } else {
-    float a = (1.0 - smoothstep(0.0, 0.5, d))*vAlpha;
-    vec3 col = mix(vec3(1.0, 0.86, 0.5), vec3(1.0, 0.42, 0.1), vLife);
+    float a;
+    if (uMode < 0.5) {
+      float cs = cos(vSpin), sn = sin(vSpin); vec2 r = vec2(cs*c.x - sn*c.y, sn*c.x + cs*c.y);
+      a = exp(-dot(r*vec2(5.0, 13.0), r*vec2(5.0, 13.0))*1.6)*1.5 + 0.25*exp(-dot(c, c)*26.0);
+    } else {
+      vec2 s = sqrt(abs(c) + 1e-4);
+      a = 1.0 - smoothstep(0.62, 0.72, s.x + s.y);
+    }
+    a *= vAlpha;
+    vec3 col = mix(vec3(1.0, 0.88, 0.55), vec3(1.0, 0.24, 0.04), smoothstep(0.15, 0.85, vLife));
     o = vec4(col*a, a);
     oG = vec4(col*a, 0.0);
   }
@@ -970,27 +986,44 @@ void main(){
     )
 }
 
+/// The print: light bleeding red round the brightest cels, a film curve with lifted violet blacks and creamy
+/// highlights, and a little grain that lives in the midtones.
 pub fn composite_fs() -> String {
     format!(
         "{HEAD}{}",
         r#"
 uniform sampler2D uScene; uniform sampler2D uB1; uniform sampler2D uB2;
-uniform float uStrength; uniform float uTime;
+uniform float uStrength; uniform float uTime; uniform float uDpr;
 in vec2 vUv; out vec4 o;
+float h12(vec2 p){ vec3 q = fract(vec3(p.xyx)*0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y)*q.z); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f*f*(3.0 - 2.0*f);
+  return mix(mix(h12(i), h12(i + vec2(1, 0)), f.x), mix(h12(i + vec2(0, 1)), h12(i + vec2(1, 1)), f.x), f.y);
+}
 void main(){
-  vec3 c = texture(uScene, vUv).rgb + uStrength*(texture(uB1, vUv).rgb*0.7 + texture(uB2, vUv).rgb*1.1);
+  float fr = floor(uTime*24.0);
+  vec3 near = texture(uB1, vUv).rgb, wide = texture(uB2, vUv).rgb;
+  vec3 c = texture(uScene, vUv).rgb;
+  c += uStrength*(near*vec3(0.55, 0.42, 0.34) + wide*vec3(1.25, 0.62, 0.34));
   vec2 p = vUv - 0.5;
-  float vig = smoothstep(0.95, 0.30, length(p*vec2(1.15, 1.0)));
-  c *= mix(vec3(0.62, 0.48, 0.40), vec3(1.0), vig);
+  c *= mix(vec3(0.62, 0.56, 0.72), vec3(1.0), smoothstep(1.02, 0.34, length(p*vec2(1.10, 1.0))));
+  c = max(c, 0.0);
+  c = mix(c, 1.0 - exp(-c*1.6), smoothstep(0.75, 1.5, max(c.r, max(c.g, c.b))));        // shoulder
   c = clamp(c, 0.0, 1.0);
   vec3 s = mix(c*12.92, 1.055*pow(c, vec3(1.0/2.4)) - 0.055, step(0.0031308, c));
-  float g = fract(sin(dot(gl_FragCoord.xy + fract(uTime)*97.0, vec2(12.9898, 78.233)))*43758.5453);
-  s += (g - 0.5)*(2.0/255.0);
+  // print stock
+  float l = dot(s, vec3(0.299, 0.587, 0.114));
+  s = mix(vec3(l), s, 0.965);
+  s = s*vec3(0.955, 0.940, 0.900) + vec3(0.034, 0.026, 0.046);
+  s = mix(s, s*s*(3.0 - 2.0*s), 0.22);
+  // grain, coarser than a pixel
+  vec2 g = gl_FragCoord.xy/max(uDpr, 1.0);
+  float gr = vnoise(g*0.85 + fr*vec2(37.1, 17.7)) + 0.6*h12(floor(g) + fr*13.0) - 0.8;
+  s += gr*0.024*(1.0 - 0.75*abs(2.0*l - 0.85));
   o = vec4(s, 1.0);
 }"#
     )
 }
-
 
 /// CPU particles: xyz + size, rgba. uAdd picks additive sparks vs alpha-blended chips.
 pub fn fx_vs() -> String {

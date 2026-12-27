@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Bacon and Eggs</title>
-<meta name="description" content="A fire spirit keeps a skillet of bacon and eggs sizzling. Drag to look around; tap to toss the pan.">
+<meta name="description" content="A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Drag to look around; tap to toss the pan.">
 <style>
-  :root { color-scheme: dark; --soot: #3b2a20; }
-  html, body { height: 100%; margin: 0; background: var(--soot); overflow: hidden; }
+  :root { color-scheme: dark; --night: #1a1831; }
+  html, body { height: 100%; margin: 0; background: var(--night); overflow: hidden; }
   #stage {
     position: fixed; inset: 0; width: 100%; height: 100%;
     display: block; cursor: grab; touch-action: none;
@@ -20,15 +20,16 @@
     position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%); width: 44px; height: 44px; pointer-events: none;
     opacity: 0; transition: opacity .8s ease;
+    filter: drop-shadow(0 0 1.5px #0e0a1c);
   }
-  #hint.show { opacity: .6; animation: sway 2.6s ease-in-out infinite; }
+  #hint.show { opacity: .85; animation: sway 2.6s ease-in-out infinite; }
   @keyframes sway { 0%,100% { transform: translateX(-50%) rotate(-10deg); } 50% { transform: translateX(-50%) rotate(10deg); } }
   @media (prefers-reduced-motion: reduce) { #hint.show { animation: none; } }
 </style>
 </head>
 <body>
-<canvas id="stage" aria-label="A fire spirit keeps a skillet of bacon and eggs sizzling. Drag to look around; tap to toss the pan."></canvas>
-<svg id="hint" viewBox="0 0 44 44" fill="none" stroke="#f6dcb8" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+<canvas id="stage" aria-label="A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Drag to look around; tap to toss the pan."></canvas>
+<svg id="hint" viewBox="0 0 44 44" fill="none" stroke="#fff3dc" stroke-width="2" stroke-linecap="round" aria-hidden="true">
   <ellipse cx="22" cy="24" rx="17" ry="7"/>
   <path d="M34 17.5l4.5 3.5-5 2.5"/>
   <path d="M22 8c-2.6 3-4 5.2-4 7.4a4 4 0 0 0 8 0c0-2.2-1.4-4.4-4-7.4z" fill="#ff8a2a" stroke="none"/>
@@ -43,11 +44,11 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // always revalidate: the model, the wasm and this page must come from the same version
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
-const [, glbBytes] = await Promise.all([
+const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
+const [, glb] = await Promise.all([
   init({ module_or_path: asset('./pkg/hearth_bg.wasm') }),
-  asset('./hearth.glb').then(response => response.arrayBuffer()),
+  bytes('./campfire.glb'),
 ]);
-const glb = new Uint8Array(glbBytes);
 const app = new App(canvas, glb, reduced);
 
 function resize() {
@@ -88,9 +89,10 @@ let frameHandle = 0;
 function loop(now) {
   frameHandle = 0;
   if (document.hidden) return;
+  frameHandle = requestAnimationFrame(loop);
+  if (now - last < 11) return;   // fire needs no more than 60 or so frames a second, even on faster screens
   app.frame(Math.min(0.05, (now - last) / 1000));
   last = now;
-  frameHandle = requestAnimationFrame(loop);
 }
 function resume() {
   last = performance.now();
