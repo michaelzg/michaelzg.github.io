@@ -146,11 +146,65 @@
     document.addEventListener('site:themechange', syncThemeMedia);
   }
 
+  // Project tiles with a clip play it under the pointer or keyboard focus, and
+  // go back to the still afterwards. Nothing downloads until then.
+  function initProjectClips() {
+    if (!window.matchMedia) {
+      return;
+    }
+
+    var canHover = window.matchMedia('(hover: hover) and (pointer: fine)');
+    var calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    document.querySelectorAll('.project-card__media video').forEach(function(video) {
+      var card = video.closest('.project-card');
+      var link = card.querySelector('.project-card__link');
+
+      function start() {
+        if (calm.matches) {
+          return;
+        }
+        var playing = video.play();
+        if (playing) {
+          // Leaving before the clip has loaded rejects this; the still stays up.
+          playing.catch(function() {});
+        }
+      }
+
+      function stop() {
+        video.pause();
+        video.classList.remove('is-playing');
+        if (video.readyState > 0) {
+          video.currentTime = 0;
+        }
+      }
+
+      video.addEventListener('playing', function() {
+        if (!video.paused) {
+          video.classList.add('is-playing');
+        }
+      });
+      card.addEventListener('mouseenter', function() {
+        if (canHover.matches) {
+          start();
+        }
+      });
+      card.addEventListener('mouseleave', stop);
+      link.addEventListener('focus', function() {
+        if (link.matches(':focus-visible')) {
+          start();
+        }
+      });
+      link.addEventListener('blur', stop);
+    });
+  }
+
   function boot() {
     initReadingProgress();
     initThemeToggle();
     initHeadingAnchors();
     initThemeMedia();
+    initProjectClips();
   }
 
   if (document.readyState === 'loading') {
