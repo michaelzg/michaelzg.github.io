@@ -27,7 +27,7 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - *Arms.* They are rooted inside his body and share its heat field, so there is no seam. When he eats, the elbow swings out and the hand stops beside his mouth, clear of his face.
 - **Flicker.** `gust` sets how high the fire reaches and `flicker` how bright it burns. The wood, ground and iron are lit by the same flicker.
 - **Frame.** Shadow map, then opaque cels and their ink, then the MSAA resolve of colour, glow and depth, then the fire and face, then steam and particles, then bloom and the film finish (halation and a little grain). Every frame is drawn, and `index.html` holds fast screens to about 60 a second.
-- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. It has no external dependencies.
+- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. It has no external dependencies. Cloudflare and browsers keep scripts and images for four hours, so when `pkg/hearth.js` or the thumbnail changes, raise the `?v=` in `index.html` or `_data/projects.yml`.
 
 ## Performance
 

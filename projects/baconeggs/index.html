@@ -36,7 +36,8 @@
 </svg>
 
 <script type="module">
-import init, { App } from './pkg/hearth.js';
+// Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
+import init, { App } from './pkg/hearth.js?v=2';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');

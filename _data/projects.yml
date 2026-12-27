@@ -32,7 +32,7 @@
   title: Bacon and Eggs
   accent: "#E8702A"
   path: /projects/baconeggs/
-  preview_image: /assets/img/projects/baconeggs.webp
+  preview_image: /assets/img/projects/baconeggs.webp?v=2
   preview_position: 50% 55%
 
 - slug: nightowl
