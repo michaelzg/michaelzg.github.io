@@ -6,6 +6,7 @@ use crate::face::Mood;
 use crate::firefly::Reply;
 use crate::firewood::{self, Gift};
 use crate::hiker::Visit;
+use crate::pets::{self, Nap};
 use crate::smooth;
 use crate::thief::Raid;
 use crate::toast::{self, Toast};
@@ -74,16 +75,22 @@ pub enum Guest {
     Firefly(Reply),
     Firewood(Gift),
     Toast(Toast),
+    Pets(Nap),
 }
 
 /// How many kinds there are, in the order the page numbers its buttons.
-pub const KINDS: usize = 5;
+pub const KINDS: usize = 6;
 
 /// The log can still be burning when the camper comes back for breakfast.
-pub fn choose(random: f32, last: [Option<usize>; 2], wood: bool, toast: bool) -> usize {
-    let mut options = [0, 1, 2, firewood::KIND, toast::KIND];
-    if !wood { options[3] = toast::KIND; }
-    let count = 3 + usize::from(wood) + usize::from(toast);
+pub fn choose(random: f32, last: [Option<usize>; 2], wood: bool, toast: bool, pets: bool) -> usize {
+    let mut options = [0, 1, 2, 0, 0, 0];
+    let mut count = 3;
+    for (ready, kind) in [(wood, firewood::KIND), (toast, toast::KIND), (pets, pets::KIND)] {
+        if ready {
+            options[count] = kind;
+            count += 1;
+        }
+    }
     let i = (random * count as f32) as usize % count;
     if last == [Some(options[i]); 2] { options[(i + 1) % count] } else { options[i] }
 }
@@ -96,6 +103,7 @@ macro_rules! each {
             Guest::Firefly($v) => $do,
             Guest::Firewood($v) => $do,
             Guest::Toast($v) => $do,
+            Guest::Pets($v) => $do,
         }
     };
 }
@@ -108,6 +116,7 @@ impl Guest {
             Guest::Firefly(_) => 2,
             Guest::Firewood(_) => firewood::KIND,
             Guest::Toast(_) => toast::KIND,
+            Guest::Pets(_) => pets::KIND,
         }
     }
 
@@ -144,7 +153,7 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.dir,
             Guest::Thief(_) => -1.0,
-            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) => 1.0,
+            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) | Guest::Pets(_) => 1.0,
         }
     }
 
@@ -155,7 +164,7 @@ impl Guest {
             Guest::Thief(v) => v.hand(side),
             Guest::Firefly(v) => v.hand(side),
             Guest::Toast(v) => v.hand(side),
-            Guest::Firewood(_) => None, // Both arms work together on the split.
+            Guest::Firewood(_) | Guest::Pets(_) => None,
         }
     }
 
@@ -164,10 +173,14 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.stone().0,
             Guest::Firefly(v) => v.ember().truncate(),
-            Guest::Firewood(_) => Vec3::ZERO,
+            Guest::Firewood(_) | Guest::Pets(_) => Vec3::ZERO,
             Guest::Toast(v) => v.right(),
             Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
         }
+    }
+
+    pub fn pets(&self) -> Option<&Nap> {
+        if let Guest::Pets(v) = self { Some(v) } else { None }
     }
 
     pub fn toast(&self) -> Option<&Toast> {
@@ -188,5 +201,22 @@ impl Guest {
 
     pub fn thief(&self) -> Option<&Raid> {
         if let Guest::Thief(v) = self { Some(v) } else { None }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn optional_visits_are_independent_and_never_come_three_times_in_a_row() {
+    for wood in [false, true] {
+        for (toast, pets) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut offered = [false; KINDS];
+            for i in 0..100 {
+                let u = i as f32 / 100.;
+                let k = choose(u, [None; 2], wood, toast, pets);
+                offered[k] = true;
+                assert_ne!(choose(u, [Some(k); 2], wood, toast, pets), k);
+            }
+            assert_eq!(offered, [true, true, true, wood, toast, pets]);
+        }
     }
 }

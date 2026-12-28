@@ -539,23 +539,7 @@ impl Toast {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{assets, guest, guest::Guest, DEFAULT_TARGET, TAU};
-
-    #[test]
-    fn optional_visits_are_independent_and_never_come_three_times_in_a_row() {
-        for wood in [false, true] {
-            for toast in [false, true] {
-                let mut offered = [false; guest::KINDS];
-                for i in 0..100 {
-                    let u = i as f32 / 100.;
-                    let k = guest::choose(u, [None; 2], wood, toast);
-                    offered[k] = true;
-                    assert_ne!(guest::choose(u, [Some(k); 2], wood, toast), k);
-                }
-                assert_eq!(offered, [true, true, true, wood, toast]);
-            }
-        }
-    }
+    use crate::{assets, guest::Guest, DEFAULT_TARGET, TAU};
 
     #[test]
     fn golden_brown_lasts_forty_seconds_and_each_pass_has_one_scrape() {

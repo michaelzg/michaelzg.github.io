@@ -303,3 +303,19 @@ impl Msaa {
         gl.delete_renderbuffer(Some(&self.depth));
     }
 }
+
+/// A single stream of interleaved position, normal and UV values, with
+/// constant triangle indices. Only the stream changes between poses.
+pub fn moving_mesh(gl: &GL, idx: &[u32], vertices: usize) -> (Mesh, web_sys::WebGlBuffer) {
+    let mesh = mesh(gl, &[], Some(idx));
+    let stream = gl.create_buffer().expect("vertex stream");
+    gl.bind_vertex_array(Some(&mesh.vao));
+    gl.bind_buffer(GL::ARRAY_BUFFER, Some(&stream));
+    gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (vertices * 32) as i32, GL::DYNAMIC_DRAW);
+    for (loc, size, offset) in [(0, 3, 0), (1, 3, 12), (2, 2, 24)] {
+        gl.enable_vertex_attrib_array(loc);
+        gl.vertex_attrib_pointer_with_i32(loc, size, GL::FLOAT, false, 32, offset);
+    }
+    gl.bind_vertex_array(None);
+    (mesh, stream)
+}

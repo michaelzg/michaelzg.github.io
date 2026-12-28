@@ -1719,3 +1719,7 @@ void main(){
 pub fn toast_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}", include_str!("toast.glsl"))
 }
+
+pub fn pets_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}", include_str!("pets.glsl"))
+}
