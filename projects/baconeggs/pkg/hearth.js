@@ -152,6 +152,17 @@ export class App {
         wasm.__wbg_app_free(ptr, 0);
     }
     /**
+     * @param {Uint8Array} glb
+     */
+    add_camper(glb) {
+        const ptr0 = passArray8ToWasm0(glb, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.app_add_camper(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Testing aid: hold one expression, by its place in `Mood::ALL`.
      * @param {number} k
      */
@@ -249,6 +260,9 @@ export class App {
     pointer_move(id, x, y) {
         wasm.app_pointer_move(this.__wbg_ptr, id, x, y);
     }
+    camper_unavailable() {
+        wasm.app_camper_unavailable(this.__wbg_ptr);
+    }
     /**
      * @param {HTMLCanvasElement} canvas
      * @param {Uint8Array} glb
@@ -318,7 +332,7 @@ export class App {
         return ret;
     }
     /**
-     * Send for a visitor (0 the hiker, 1 the raccoon, 2 the firefly). They come at once, or as soon as the fire is free.
+     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood). They come at once, or as soon as the fire is free.
      * @param {number} kind
      */
     send_for(kind) {
@@ -497,6 +511,9 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_framebufferTexture2D_ed855d0b097c557a = function(arg0, arg1, arg2, arg3, arg4, arg5) {
         arg0.framebufferTexture2D(arg1 >>> 0, arg2 >>> 0, arg3 >>> 0, arg4, arg5);
+    };
+    imports.wbg.__wbg_frontFace_289c9d7a8569c4f2 = function(arg0, arg1) {
+        arg0.frontFace(arg1 >>> 0);
     };
     imports.wbg.__wbg_generateMipmap_e3b21a330b500089 = function(arg0, arg1) {
         arg0.generateMipmap(arg1 >>> 0);

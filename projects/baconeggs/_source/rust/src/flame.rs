@@ -39,6 +39,7 @@ uniform highp sampler2D uDepth; uniform highp sampler3D uNoise;
 uniform vec3 uBody; uniform vec3 uSquash; uniform vec3 uPan; uniform vec2 uAim; uniform vec3 uHeart;
 uniform float uTime; uniform float uFlare; uniform float uHot; uniform float uGust; uniform float uFlick; uniform vec2 uPuff;
 uniform vec4 uLog0; uniform vec4 uLog1; uniform float uJitter;
+uniform vec2 uWicks; uniform float uGentle; uniform vec4 uKindling;
 uniform float uHush;                                       // 1 when the flames on the handle's side burn low
 in vec3 vW; layout(location=0) out vec4 o;
 
@@ -87,6 +88,16 @@ float limb(vec3 p, vec3 S, vec3 C, vec3 H, vec3 D, vec3 P, vec3 Q, float g, floa
       d = smin(d, cone(p, H, bend, 0.086*e, 0.052*e), 0.036);
       d = smin(d, cone(p, bend, curl, 0.052*e, 0.037*e), 0.031);
       d = smin(d, cone(p, curl, tip, 0.037*e, 0.023*e), 0.020);
+    }
+    return d;
+  }
+  if (uGentle > 0.5) {
+    for (int i = -1; i <= 1; i++) {
+      float s = float(i);
+      vec3 knuckle = H + (D*0.117 + P*s*0.118)*e;
+      vec3 tip = knuckle + (D*(0.158 - 0.031*abs(s)) + P*s*0.043 - Q*g*0.101)*e;
+      d = smin(d, cone(p, H, knuckle, 0.082*e, 0.052*e), 0.032);
+      d = smin(d, cone(p, knuckle, tip, 0.052*e, 0.012*e), 0.018);
     }
     return d;
   }
@@ -156,16 +167,37 @@ float heat(vec3 p, out float clear, out float limbs){
   if (uArmE.x + uArmE.y > 0.02) {
     vec3 ap = p + (c.xyz - 0.5)*vec3(0.10, 0.0, 0.10); ap.y -= (b.w - 0.32)*0.26*(0.4 + c.y);   // fire licks up off the top of an arm
     // He steadies the ends of his fingers.
-    if (uPinch > 0.5) ap = mix(p, ap, 0.22);
+    if (uPinch + uGentle > 0.5) ap = mix(p, ap, 0.22);
     float ar = min(limb(ap, uArmS0, uArmC0, uArmH0, uArmD0, uArmP0, uArmQ0, uArmG.x, uArmE.x),
                    limb(ap, uArmS1, uArmC1, uArmH1, uArmD1, uArmP1, uArmQ1, uArmG.y, uArmE.y));
     clear = min(clear, ar - 0.50);
     // hotter and thicker than the body, so a hand still reads when it crosses in front of him
-    limbs = (1.0 - smoothstep(-0.05, 0.03, ar))*(1.0 + 0.9*uPinch);
+    limbs = (1.0 - smoothstep(-0.05, 0.03, ar))*(1.0 + 0.9*uPinch + 0.64*uGentle);
     float armHeat = (0.32 - ar/0.105)*(1.0 + 0.72*uPinch);
-    T = smax(T, min(armHeat, 1.35) + (n - 0.5)*0.8, 0.40);
+    T = smax(T, min(armHeat*(1.0 + 0.40*uGentle), 1.35 + 0.36*uGentle) + (n - 0.5)*0.8, 0.40);
   }
-  if (p.y < 0.9) T = smax(T, min(max(wick(p, uLog0, sheet, n, 0.13), wick(p, uLog1, sheet, n, 0.57)), 0.95), 0.20);
+  if (p.y < 0.9) {
+    float a0 = wick(p, uLog0, sheet, n, 0.13) - 5.0*(1.0 - uWicks.x);
+    float a1 = wick(p, uLog1, sheet, n, 0.57) - 5.0*(1.0 - uWicks.y);
+    T = smax(T, min(max(a0, a1), 0.95), 0.20);
+    if (uKindling.w > 0.0) {
+      // A pair of small tongues creep out from the split, below his cheeks.
+      vec3 local = p - uKindling.xyz;
+      float y = max(0.0, local.y + 0.32);
+      float x = abs(local.x + 0.12*(b.y - 0.5)) - mix(0.48, 1.09, uKindling.w);
+      float edge = local.z - sign(uKindling.z)*(0.13 - 0.29*y) + 0.12*(c.w - 0.5);
+      float tip = 1.21 + 0.72*sheet + 1.54*(n - 0.5) - 2.65*y - 2.0*(1.0 - uKindling.w);
+      T = smax(T, tip - length(vec2(4.1*x, 8.3*edge)), 0.21);
+    }
+  }
+  // The chin stays luminous as he nestles into the split. Keep a column of
+  // flame under the iron even at the bottom of a shiver.
+  if (uGentle > 0.0) {
+    vec3 chin = (p - uHeart + vec3(0.,0.06,0.))/vec3(0.93,0.46,0.84);
+    float face = (1.0 - length(chin))*3.6 + 0.26*(n - 0.5);
+    float crown = min((0.87 - r)/0.28,(p.y - 0.21)/0.27);
+    T = smax(T, max(face, h < -0.05 ? crown : -2.0) - 4.0*(1.0 - uGentle), 0.2);
+  }
   // the heart sits behind his face
   vec3 e = (p - uHeart)/vec3(0.60, 0.42, 0.50);
   return T + 0.55*exp(-dot(e, e));
@@ -206,7 +238,10 @@ void main(){
     if (d > 0.0) {
       float up = smoothstep(0.75, 1.5, p.y), root = 1.0 - smoothstep(-0.46, -0.10, p.y);
       float k = 1.0 - exp(-d*ds*mix(mix(mix(2.7, 4.2, up), 2.6, root), 11.0, limbs));
-      sum += (1.0 - a)*k*glowing(T, 0.30*root, p.y)*(1.0 + 0.85*up);
+      vec3 tint = glowing(T, 0.30*root, p.y);
+      if (uGentle > 0.5 && limbs > 0.01)
+        tint = mix(tint, vec3(1.55,0.88,0.32), smoothstep(0.34,1.6,limbs)*0.49);
+      sum += (1.0 - a)*k*tint*(1.0 + 0.85*up);
       a += (1.0 - a)*k;
       if (a > 0.985) break;
     }

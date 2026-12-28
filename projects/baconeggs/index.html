@@ -67,6 +67,10 @@
   @keyframes blink { 0%, 90%, 93.5%, 96%, 100% { transform: none; } 91.5%, 94.7% { transform: scaleY(.06); } }
   .pupils { transition: transform .3s ease; }
   .print { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
+  .kindling { transition: color .55s ease, filter .55s ease; }
+  button:is(:hover, :focus-visible, [data-state="here"]) .kindling {
+    color: #ffd28c; filter: drop-shadow(0 0 3px #ff7037);
+  }
   .lantern { transition: color .4s ease, filter .4s ease; }
   button:is(:focus-visible, [data-state="here"]) .lantern {
     color: #e6ff9c; filter: drop-shadow(0 0 3px #c3fc6f);
@@ -78,7 +82,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     #hint.show, .eye, #events [data-state="coming"] { animation: none; }
-    .pupils, .print, .lantern { transition: none; }
+    .pupils, .print, .lantern, .kindling { transition: none; }
   }
 </style>
 </head>
@@ -130,6 +134,19 @@
       </g>
     </svg>
   </button>
+  <button type="button" id="firewood" aria-label="A Little More Firewood">
+    <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <g transform="rotate(-21 22 24)" stroke-width="1.8">
+        <path d="M10 17l22-1 5 4-.5 8-4 4-22 .8" fill="currentColor" fill-opacity=".25"/>
+        <path d="M10 17l6 4-1 8-4.5 3.8C4.2 32.7 2 19 10 17ZM16 21l9-1.2 2 .9 10-.7M15 29l11-.3m4-5 4-.5M20 25l4-.5"/>
+        <path d="M12 23c-3.8-5.7-6 3.6-1.8 5.2 1.5.6 2.3-1.7 1-2.9" stroke-width="1.45"/>
+      </g>
+      <g class="kindling" stroke="none" fill="currentColor">
+        <path d="M15 16c-5-4 2-7 1-12 5 4 4 8.5 1 11.5.5-2.8-.4-3.4-.4-3.4L15 16Z"/>
+        <path d="M21 13q-.5-4 4-6-1 5-4 6M11 14q-3 0-3-4 3 1 3 4"/>
+      </g>
+    </svg>
+  </button>
 </div>
 
 <div id="sound" role="group" aria-label="Sound" hidden>
@@ -155,7 +172,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=7';
+import init, { App } from './pkg/hearth.js?v=8';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -165,7 +182,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=7') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=8') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -244,17 +261,28 @@ function showEvents() {
 
 // Whoever visits the campfire loads once the fire is already burning, and the scene is whole without them. Where less
 // motion is wanted nobody comes unasked, so they load when they're asked for.
-let visitors;
-const loadVisitors = () => visitors ??= asset('./visitors.glb')
-  .then(async response => {
-    if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
-    app.add_visitors(new Uint8Array(await response.arrayBuffer()));
-    events.classList.add('ready');
-  })
-  .catch(error => {
-    events.classList.remove('ready');
-    console.warn('No visitors tonight.', error);
-  });
+const firewood = document.getElementById('firewood');
+let visitors, camper;
+function loadVisitors() {
+  // A missing sleeve should never prevent the other visitors coming.
+  camper ??= bytes('./camper.glb')
+    .then(data => app.add_camper(data))
+    .catch(error => {
+      firewood.hidden = true;
+      app.camper_unavailable();
+      console.warn('No firewood tonight.', error);
+    });
+  visitors ??= asset('./visitors.glb')
+    .then(async response => {
+      if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
+      app.add_visitors(new Uint8Array(await response.arrayBuffer()));
+      events.classList.add('ready');
+    })
+    .catch(error => {
+      events.classList.remove('ready');
+      console.warn('No visitors tonight.', error);
+    });
+}
 buttons.forEach((button, i) => button.addEventListener('click', () => {
   app.send_for(i);
   loadVisitors();
@@ -263,7 +291,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=2').then(({ setupSound }) => { soundFrame = setupSound(); })
+  import('./sound.js?v=3').then(({ setupSound }) => { soundFrame = setupSound(); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>

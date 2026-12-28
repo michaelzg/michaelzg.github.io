@@ -42,14 +42,30 @@ vec3 hash3(vec2 p){
 /// 4 something long, modelled straight along z, bent along the curve in uLimb (how fat);
 /// 5 a hand whose fingers curl (0 open, 1 shut);
 /// 6 fur that stands on end (how far).
+/// 7 camper's fingers (release, handedness), 8 a split (collapse, age, seed).
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
+layout(location=3) in vec3 aOpen; layout(location=4) in vec3 aOpenN;
+layout(location=5) in vec3 aRelease; layout(location=6) in vec3 aReleaseN;
 uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
 uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 5.5) {
+  if (uDeform.x > 7.5) {
+    // Uneven sections yield in succession from the heart out to the ends.
+    float edge = abs(p.x)*0.25 + 0.075*sin(p.x*13.0 + p.z*7.0) + 0.045*sin(p.x*37.0);
+    float down = smoothstep(0.0, 0.40, uDeform.y*1.23 - edge - 0.13);
+    float worn = uDeform.z*(0.6 + 0.25*cos(p.x*5.0) + 0.15*sin(p.x*13.0 + uDeform.w));
+    p.y -= down*1.68 + worn*0.18;
+    p.z *= 1.0 - 0.27*worn;
+  } else if (uDeform.x > 6.5) {
+    float opening = uDeform.y*2.0;
+    float release = 1.0 - abs(opening - 1.0), spread = max(0.0, opening - 1.0);
+    p += aRelease*release + aOpen*spread;
+    n = normalize(n + aReleaseN*release + aOpenN*spread);
+    p.z *= uDeform.z; n.z *= uDeform.z;
+  } else if (uDeform.x > 5.5) {
     p += n*uDeform.y;
   } else if (uDeform.x > 4.5) {
     float side = sign(p.x);
@@ -118,7 +134,12 @@ vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), 
 float cut(float e, float v){ float w = fwidth(v)*0.75 + 1e-5; return smoothstep(e - w, e + w, v); }
 float hair(float v, float at, float w){ float a = fwidth(v)*0.75 + 1e-5; return 1.0 - smoothstep(w - a, w + a, abs(v - at)); }
 // Short pools on the painted stones and a sliver reflected in the iron.
-uniform vec4 uGreen, uGold, uBreath;
+uniform vec4 uGreen, uGold, uBreath, uKindling;
+float woodLight(vec3 w) {
+  vec3 d = w - uKindling.xyz;
+  d.x *= 0.63;
+  return uKindling.w*(1.0 - smoothstep(0.25, 2.55, length(d)));
+}
 float glint(vec4 light, vec3 w, vec3 n, float metal){
   vec3 d = light.xyz - w;
   float r2 = dot(d, d);
@@ -493,6 +514,7 @@ pub fn wood_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
+uniform vec4 uFuel; // ignition (-1 for original wood), age, collapse, seed
 uniform float uWood; uniform float uBurn; uniform float uSeed; uniform mat4 uHome; uniform float uReach;   // how far firelight carries to it
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // distance to the nearest crack between irregular plates, and the plate's hash
@@ -508,7 +530,7 @@ vec2 plates(vec2 p){
 void main(){
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW), L = uFirePos - vW; float fd = length(L); L /= fd;
-  float s = uSeed*3.7;
+  float s = uSeed*3.7 + uFuel.w*3.2;
   float a = atan(vL.z, vL.y), r = length(vL.yz);
   float n1 = snoise(vec3(vL.x*1.3, vL.yz*2.6 + s)), n2 = snoise(vec3(vL.x*4.0, vL.yz*11.0 + s));
   vec3 hW = (uHome*vec4(vL, 1.0)).xyz;                      // where this bit was built, so a stone keeps its markings when it moves
@@ -534,6 +556,20 @@ void main(){
     float check = snoise(vec3(vL.x*0.9, vL.z*13.0, s + 8.0));
     line = max(line, hair(check, 0.0, 0.020*smoothstep(0.1, 0.6, n1)));
     bump = 0.10*strand;
+    if (uFuel.x >= 0.0) {
+      // The grain parts around a pin knot. Tapered pale splinters curl up beside it.
+      vec2 rel = vL.xz - vec2(-0.95 + 0.43*uFuel.w, 0.16 + 0.07*uFuel.w);
+      float knot = length(rel*vec2(4.6, 10.8)) + 0.11*n2;
+      float fibres = vL.z*88.0 + 1.8*n1 + 0.4*n2 + sign(rel.y)*2.4*exp(-knot);
+      float split = abs(fract(fibres*0.25) - 0.5);
+      base = mix(rgb(0xf2bd79), rgb(0xffdb98), cut(0.0, strand + 0.30*n1));
+      base = mix(base, rgb(0xcc8446), 0.4*cut(0.30, ring));
+      base = mix(base, rgb(0x9a4a24), 0.48*cut(0.75, sin(knot*10.0))*(1.0 - cut(1.48, knot)));
+      base = mix(base, rgb(0x673122), 1.0 - cut(0.49, knot));
+      float fleck = smoothstep(0.18, 0.65, strand + n1*0.5);
+      line = max(line*0.5, hair(split, 0.1, 0.08*fleck)*fleck);
+      base += vec3(0.24, 0.20, 0.16)*hair(split, 0.22, 0.06*fleck)*fleck;
+    }
   } else if (uWood < 2.5) {
     float g = (r + 0.013*n1)*36.0;
     float ring = abs(fract(g) - 0.5)*2.0;
@@ -557,6 +593,8 @@ void main(){
   float reach = clamp(1.0 - fd/uReach, 0.0, 1.0);
   float g = reach*(0.35 + 0.75*clamp(dot(n, L) + 0.25, 0.0, 1.0))*uFire + 0.045*n1 + bump*0.10;
   g += 0.95*handLight(vW)*(0.30 + 0.70*clamp(dot(n, normalize(uHand.xyz - vW)) + 0.25, 0.0, 1.0));
+  if (uWood > 3.5) g += woodLight(vW)*0.29;
+  if (uFuel.x >= 0.0) g += (0.095 + 0.12*max(n.y, 0.0))*(1.0 - 0.7*uFuel.x);
   col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.16, g));
   col = mix(col, base*vec3(1.02, 0.46, 0.22), cut(0.31, g));
   col = mix(col, base*vec3(1.42, 0.82, 0.40), cut(0.50, g));
@@ -568,13 +606,20 @@ void main(){
   if (uWood < 3.5) {
     float seat = length((vW - vec3(0.0, -0.30, 0.10))/vec3(1.30, 0.62, 0.86));
     float burnt = uWood > 2.5 ? 1.0 : mix(1.02, 1.42, uBurn) - seat + 0.16*n1 + 0.06*n2;
-    float ch = cut(0.0, burnt);
+    if (uFuel.x >= 0.0) {
+      float front = 0.75*abs(vL.x) + 1.12*vL.z + 0.18*n1 + 0.09*n2;
+      burnt = -1.3 + 1.81*uFuel.x + 1.41*uFuel.y - front;
+      col *= mix(vec3(1.0), vec3(0.53, 0.39, 0.34), smoothstep(-0.95, 0.32, burnt));
+    }
+    burnt += 2.5*uFuel.z;
+    float ch = uFuel.x < 0.0 ? cut(0.0, burnt) : smoothstep(-0.035, 0.075, burnt);
     vec2 pl = plates(uWood > 2.5 ? vL.xz*15.0 + vL.y*9.0 : vec2(vW.x*8.0 + 0.4*n2, (vW.z + vW.y)*9.0));
     vec3 coal = mix(rgb(0x140d16), rgb(0x2b1d29), pl.y);
     coal = mix(coal, rgb(0x5a2420), cut(0.40, g)*cut(0.16, pl.x));
     coal = mix(coal, rgb(0x8d8494), cut(0.80, pl.y + 0.35*n3)*cut(0.55, n.y)*0.45);       // ash on top
     float pulse = 0.60 + 0.40*sin(uTime*1.5 + vW.x*3.0 + pl.y*5.0);
     float hot = (uWood > 2.5 ? 0.85 : smoothstep(0.04, 0.34, burnt))*pulse*uFire;
+    if (uFuel.x >= 0.0) hot *= 0.73 + 0.42*uFuel.y;
     float crack = 1.0 - pl.x;
     coal = mix(coal, rgb(0x9b1d0c), cut(1.0 - 0.21*hot, crack));
     coal = mix(coal, rgb(0xff5a14), cut(1.0 - 0.13*hot, crack));
@@ -640,18 +685,19 @@ void main(){
   float away = step(k.y, 0.42)*(1.0 - smoothstep(1.1, 1.25, length(k.zw + toFire*0.9)))*(1.0 - peb);
   // firelight, in torn-edged steps
   float g = clamp(1.0 - d/4.4, 0.0, 1.0)*uFire + brush*0.30;
-  float sh = max(behind(p, uLog0, uLogR.x, uFirePos.xz), behind(p, uLog1, uLogR.y, uFirePos.xz));
+  vec2 shade = 1.0 - smoothstep(vec2(0.0), vec2(0.16), uLogR);
+  float sh = max(behind(p, uLog0, uLogR.x, uFirePos.xz) - shade.x, behind(p, uLog1, uLogR.y, uFirePos.xz) - shade.y);
   float far0 = -1.0;
-  { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg, seg1); }
+  { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg + shade.x, seg1 + shade.y); }
   float inShade = cut(0.0, sh + brush*0.10)*(1.0 - cut(0.62 + brush*0.5, far0));
   g -= inShade*0.36;
-  if (uWalk > 0.5) {                                                     // boots throw long shadows out from the fire
+  if (uWalk > 0.5 && min(uLift.x, uLift.y) < 1.0) {                                                     // boots throw long shadows out from the fire
     float s0 = behind(p, uSole0, 0.05, uFirePos.xz), s1 = behind(p, uSole1, 0.05, uFirePos.xz);
     float b = max(cut(0.0, min(s0 + 0.12, 2.6 - uLift.x*3.0 - length(p - uSole0.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.x)),
                   cut(0.0, min(s1 + 0.12, 2.6 - uLift.y*3.0 - length(p - uSole1.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.y)));
     g -= b*0.30;
   }
-  g += 0.62*handLight(vW);
+  g += 0.62*handLight(vW) + woodLight(vW)*0.26;
   vec3 tone = mix(vec3(0.044, 0.034, 0.105), vec3(0.075, 0.062, 0.165), cut(0.0, brush + 0.06));
   tone = mix(tone, vec3(0.22, 0.085, 0.115), cut(0.20, g));
   tone = mix(tone, vec3(0.52, 0.215, 0.125), cut(0.36, g));
@@ -696,6 +742,64 @@ void main(){
   o = vec4(col, 1.0); oG = vec4(rgb(0xff6a1c)*em, 0.0);
 }"#
     )
+}
+
+/// The camper's jacket, double-striped cuff and hands. Painted warmth on the
+/// knuckles travels with the fingers as they uncurl toward the fire.
+pub fn camper_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}", r#"
+uniform float uPart, uWarmth;
+uniform sampler2D uPaint;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+void main(){
+  vec3 n = normalize(vN), eye = normalize(uCam - vW);
+  vec3 toFire = uFirePos - vW;
+  float dist = length(toFire);
+  vec3 l = normalize(toFire);
+  float grain = texture(uPaint, vL.xz*0.69 + vL.y*0.24).g - 0.5;
+  float reach = clamp(1.32 - dist/5.5, 0., 1.);
+  float light = reach*(0.19 + 0.8*max(0., dot(n, l) + 0.13))*uFire;
+  float moon = smoothstep(0.22, 0.29, dot(n,uKeyDir) + 0.12*grain)*castShadow(vW,n)*walkShadow(vW,n);
+  float rim = cut(0.68, 1.0 - dot(n, eye) + 0.065*grain) * reach;
+  vec3 col;
+  if (uPart < 1.5) {
+    bool nail = uPart > 0.5;
+    vec3 base = nail ? rgb(0xffc1a6) : mix(rgb(0xf3aa79), rgb(0xe98154), vUv.x*0.65);
+    // Warm reflected light under the fingers and a cool wash on the backs.
+    float g = light + reach*(0.13 + 0.23*uWarmth) + 0.042*grain;
+    col = mix(rgb(0x572938), rgb(0x99504b), cut(0.135, g));
+    col = mix(col, rgb(0xbf6350), cut(0.25, g));
+    col = mix(col, base*vec3(1.0,0.70,0.65), cut(0.38, g));
+    col = mix(col, base*vec3(1.25,1.04,0.83), cut(0.62, g));
+    col = mix(col, rgb(0xffd48a), cut(0.89, g));
+    col += vec3(0.035, 0.026, 0.060)*moon;
+    if (nail) {
+      col += vec3(0.15,0.075,0.044)*(0.5 + 0.5*cut(0.76, vUv.y));
+      col += vec3(0.32,0.24,0.11)*cut(0.975, dot(n,normalize(eye+l)));
+    } else {
+      col *= 1.0 - 0.39*vUv.y;
+    }
+    col = mix(col, rgb(0xffba66), rim*0.66);
+  } else {
+    vec3 base = uPart < 2.5 ? rgb(0x526851) : uPart < 3.5 ? rgb(0x383139) :
+                uPart < 4.5 ? rgb(0xe5b674) : rgb(0x271c29);
+    float fleck = snoise(vec3(vL*9.0));
+    base *= 1.0 + 0.13*grain + 0.08*fleck;
+    col = base*mix(vec3(0.10,0.085,0.22),vec3(0.30,0.32,0.51),moon);
+    col = warmed(col, base, light + 0.09*grain + 0.085*reach);
+    if (uPart < 2.5) {
+      float crease = snoise(vec3(8.0*vUv.x, vUv.y*2.8, 1.2)) + 0.09*fleck;
+      col *= 1.0 - 0.25*hair(crease, 0.1, 0.035)*cut(0.05,grain);
+      col *= 1.0 - 0.4*hair(vUv.y,0.39,0.012);
+    } else if (uPart < 3.5) {
+      col *= 0.86 + 0.14*cos(vUv.x*188.496);
+    }
+    col = mix(col, rgb(0xff9c48), rim*max(dot(n,l)+0.18,0.0)*0.76);
+  }
+  float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.5,3.2,vW.y));
+  o = vec4(mix(col, NIGHT, dusk),1.);
+  oG = vec4(0.);
+}"#)
 }
 
 /// A hiker's boot and what's above it. uPart: 0 leather, 1 sole, 2 lace, 3 brass, 4 wool, 5 cloth. Panels, seams and

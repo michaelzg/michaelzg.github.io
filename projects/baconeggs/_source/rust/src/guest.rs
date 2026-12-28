@@ -4,6 +4,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::face::Mood;
 use crate::firefly::Reply;
+use crate::firewood::{self, Gift};
 use crate::hiker::Visit;
 use crate::smooth;
 use crate::thief::Raid;
@@ -13,6 +14,8 @@ pub const GROUND: f32 = -0.67;
 
 /// Something that just happened, for the scene to react to.
 pub enum Cue {
+    Foley(u32),
+    Cinders { at: Vec3, landing: bool },
     /// His first, too-loud reply and the two small lights that follow.
     Breath,
     Whisper,
@@ -67,10 +70,11 @@ pub enum Guest {
     Hiker(Visit),
     Thief(Raid),
     Firefly(Reply),
+    Firewood(Gift),
 }
 
 /// How many kinds there are, in the order the page numbers its buttons.
-pub const KINDS: usize = 3;
+pub const KINDS: usize = 4;
 
 macro_rules! each {
     ($me:expr, $v:ident => $do:expr) => {
@@ -78,6 +82,7 @@ macro_rules! each {
             Guest::Hiker($v) => $do,
             Guest::Thief($v) => $do,
             Guest::Firefly($v) => $do,
+            Guest::Firewood($v) => $do,
         }
     };
 }
@@ -88,6 +93,7 @@ impl Guest {
             Guest::Hiker(_) => 0,
             Guest::Thief(_) => 1,
             Guest::Firefly(_) => 2,
+            Guest::Firewood(_) => firewood::KIND,
         }
     }
 
@@ -124,13 +130,18 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.dir,
             Guest::Thief(_) => -1.0,
-            Guest::Firefly(_) => 1.0,
+            Guest::Firefly(_) | Guest::Firewood(_) => 1.0,
         }
     }
 
     /// The fire's hand, given where it rests at his side.
     pub fn hand(&self, side: Vec3) -> Option<Hand> {
-        each!(self, v => v.hand(side))
+        match self {
+            Guest::Hiker(v) => v.hand(side),
+            Guest::Thief(v) => v.hand(side),
+            Guest::Firefly(v) => v.hand(side),
+            Guest::Firewood(_) => None, // Both arms work together on the split.
+        }
     }
 
     /// What the hand is going for.
@@ -138,8 +149,13 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.stone().0,
             Guest::Firefly(v) => v.ember().truncate(),
+            Guest::Firewood(_) => Vec3::ZERO,
             Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
         }
+    }
+
+    pub fn firewood(&self) -> Option<&Gift> {
+        if let Guest::Firewood(v) = self { Some(v) } else { None }
     }
 
     pub fn firefly(&self) -> Option<&Reply> {

@@ -1,6 +1,6 @@
 # Bacon and Eggs
 
-A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. In *The Firefly’s Reply*, a firefly lands on a stone and teaches the spirit how to whisper with light. Three faint icons in the corner bring the visitors on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
+A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. In *The Firefly’s Reply*, a firefly lands on a stone and teaches the spirit how to whisper with light. In *A Little More Firewood*, a camper sees the spirit shivering and brings him a split log. He hugs it, then reaches out to warm the camper’s hands. Four faint icons in the corner bring the visitors on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
 ## Listening
 
@@ -13,11 +13,13 @@ Once enabled, the three background loops play on the Web Audio clock, so changin
 ```
 _source/blender/campfire.py ──▶ campfire.blend, campfire.glb ───┐
 _source/blender/visitors.py ──▶ visitors.blend, visitors.glb ───┤
+_source/blender/camper.py ────▶ camper.glb ─────────────────────┤
 _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ───────────────────┴──▶ index.html (one WebGL2 canvas)
 ```
 
 - **Models (`campfire.glb`).** `campfire.py` builds everything from code: skillet, three rashers, three eggs with yolks, the shell used for falling eggs, two split logs, coals, stones and ground. There are no textures. Material names pick the shader, and UVs carry its data (along and across a rasher, distance to an egg's edge). The fire spirit isn't a mesh.
 - **Models (`visitors.glb`).** `visitors.py` builds whoever turns up: one hiking boot and a trouser leg, and the raccoon, whose parts are in `raccoon.py`. The renderer mirrors the boot, ear and hand for the other side, and bends the arms and tail along curves. The page loads this file after the fire is burning, and the scene works without it.
+- **Models (`camper.glb`).** `camper.py` builds a hand fitted to the split, with shape keys for releasing the wood and spreading the fingers. The cuff, piping and sleeve travel with the wrist. The renderer mirrors the hand for the second palm.
 - **Renderer (Rust compiled to wasm).** It drives raw WebGL2 through `web-sys`, with no JS framework:
   - `lib.rs`: app state and animation. This covers the orbit camera, the pan toss with per-item flips, sloshing yolks, flame arms that catch and feed food, chewing, and breakfast falling from above once the pan is empty. It also holds the render loop.
   - `guest.rs`: what all events have in common, and the list of them. See Events.
@@ -25,6 +27,8 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - `thief.rs`: the raccoon, from two eyes in the dark to the fire patting the rasher flat.
   - `firefly.rs`: the 18-second visit, including the flight, the matching pairs of pulses and the distant replies.
   - `beetle.rs`: the firefly mesh, folding wings and glow shaders.
+  - `firewood.rs` coordinates the camper, the moving split, both flame hands and the spirit’s acting over 24 seconds. It also keeps the coals and wood ageing between visits.
+  - `camper.rs` loads the camper’s meshes and finger poses for the colour, ink and shadow passes.
   - `dust.rs`: the dust that boots and stones kick up.
   - `face.rs`: the expressions. Each mood is one set of numbers for eyes, brows, mouth and marks. To add one, extend `Mood` and `Expr::of`.
   - `flame.rs`: the fire, from its noise texture to the pass that lays it over the scene and draws his face.
@@ -41,18 +45,19 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - *Arms.* They are rooted inside his body and share its heat field, so there is no seam. When he eats, the elbow swings out and the hand stops beside his mouth, clear of his face.
 - **Flicker.** `gust` sets how high the fire reaches and `flicker` how bright it burns. The wood, ground and iron are lit by the same flicker.
 - **Food.** On impact, each new egg white spreads for 550 ms. Its child yolk compensates for the parent scale and settles over 650 ms. Contact with the skillet controls each piece's foam, the grease beads on each rasher, and the intensity of the frying sound. Tall flips ease the camera up and back only if the arc needs room.
-- **Audio.** `sound.js` loads compressed audio from `audio/` on the first speaker press. The original instrumental, fire and sizzle have crossfaded loop points and different lengths. `moments.mp3` holds one-second effects in the bit order of `mod sound` in `lib.rs`, followed by alternate boot, egg, bite and paw sounds. Each frame drains `App.take_sounds()`, even when muted, and `App.sizzle()` reports the pan's contact level. The recorded loops and samples were generated with OpenAI Sound and edited for the scene. The mixer synthesizes the firefly event’s puff and two glints on the Action channel. Their cue bits 14 and 15 are independent of the alternate sample slots. Bump the audio URL version in `sound.js` when replacing clips and its import version in `index.html` when changing the mixer.
+- **Audio.** `sound.js` loads compressed audio from `audio/` on the first speaker press. The original instrumental, fire and sizzle have crossfaded loop points and different lengths. `moments.mp3` holds one-second effects in the bit order of `mod sound` in `lib.rs`, followed by alternate boot, egg, bite and paw sounds. Each frame drains `App.take_sounds()`, even when muted, and `App.sizzle()` reports the pan's contact level. The recorded loops and samples were generated with OpenAI Sound and edited for the scene. The mixer synthesizes the firefly event’s puff and two glints on the Action channel. Their cue bits 14 and 15 are independent of the alternate sample slots. `firewood.mp3` holds seven 1.5-second cells from OpenAI Sound. Bits 16 through 21 trigger sleeve rustle, charcoal, wood contact, embers, ignition and sigh on the Action channel. The last cell is a second sleeve take. Bump the audio URL version in `sound.js` when replacing clips and its import version in `index.html` when changing the mixer.
 - **Events.** With no button pressed they come by themselves in random order, though never the same one three times running. The first comes 11 to 26 seconds in, and each later one 18 to 60 seconds after the last has finished. None starts while he is eating, just after a toss, or while someone is dragging, and none start unasked under `prefers-reduced-motion`.
-  - *Buttons.* Each event has an icon in the bottom right corner of `index.html`, in the order `guest.rs` numbers them. Pressing one calls `App.send_for`, and that event starts at once, or next if another is on. The icon pulses while its event waits and glows while it plays. The buttons appear once `visitors.glb` has arrived; under `prefers-reduced-motion` they show straight away and the file loads on the first press.
-  - *Timeline.* Each `Visit` (hiker), `Raid` (raccoon) or `Reply` (firefly) works out every pose, hand, gaze and mood from the seconds since it began, so any moment can be drawn on its own.
+  - *Buttons.* Each event has an icon in the bottom right corner of `index.html`, in the order `guest.rs` numbers them. Pressing one calls `App.send_for`, and that event starts at once, or next if another is on. The icon pulses while its event waits and glows while it plays. Normally the buttons appear when `visitors.glb` arrives. With reduced motion they appear straight away and both visitor models load on the first press.
+  - *Timeline.* Each `Visit` (hiker), `Raid` (raccoon), `Reply` (firefly) or `Gift` (firewood) works out every pose, hand, gaze and mood from the seconds since it began, so any moment can be drawn on its own.
   - *Cues.* Each step forward reports what just happened as a list of `Cue`s: footfalls, a kick, hot fat jumping. `lib.rs` turns those into dust, grit, bootprints, sparks and a rattle of the pan.
   - *Raccoon.* It takes the first rasher left in the pan. A tap while it is sneaking up scares it off. If it is sent for when the bacon is gone, more falls from above first.
   - *Firefly.* The insect picks a foreground stone clear of the handle when the event starts. Its landing point comes from the top of the mesh. The fingers and oversized puff use the fire’s heat field. The green and gold lights reflect off the ring and skillet. Two dozen fireflies answer in staggered groups beyond the stones.
-  - *Camera.* It eases back for the hiker and raccoon, further on tall screens (`framing`). For the firefly it moves a little closer. Under reduced motion the firefly comes only on request, with a stationary camera and gentler movement.
+  - *Firewood.* The log nearer the viewer crumbles into its bed of coals. Its replacement stays in the same slot, slowly shrinking and charring for 210 seconds from ignition before the scheduler can offer wood again. A button press can bring the camper back sooner. The two beds reuse the same meshes even on repeated visits from opposite sides.
+  - *Camera.* It eases back for the hiker and raccoon, further on tall screens (`framing`). For the firefly it moves a little closer. For firewood it eases toward the open side of the ring and returns to the original view. Reduced motion keeps the camera still for the firefly and firewood, softens the shiver and wiggle, and omits the extra ash and sparks.
   - *Adding one.* Give it a file like `thief.rs`, a variant in `Guest`, a start in `next_guest`, and a button.
-  - *Testing.* `App.debug_visit(1)` starts a hiker walking right, `debug_visit(-1)` left, and `debug_visit(0)` the raccoon. Call `App.send_for(2)` to queue the firefly through the visitor system.
+  - *Testing.* `App.debug_visit(1)` starts a hiker walking right, `debug_visit(-1)` left, and `debug_visit(0)` the raccoon. Call `App.send_for(2)` to queue the firefly or `App.send_for(3)` for firewood. Orbit to the other side after the hug and request another log to check both beds.
 - **Frame.** Shadow map, then opaque cels and their ink, then the MSAA resolve of colour, glow and depth, then the fire and face, then steam and particles, then bloom and the film finish (halation and a little grain). Every frame is drawn, and `index.html` holds fast screens to about 60 a second.
-- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. `visitors.glb` follows once the first frame is up. It has no external dependencies. Cloudflare and browsers keep scripts and images for four hours, so when `pkg/hearth.js` or the thumbnail changes, raise the `?v=` in `index.html` or `_data/projects.yml`.
+- **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. `visitors.glb` and `camper.glb` load independently after the first frame or on demand with reduced motion. It has no external dependencies. Cloudflare and browsers keep scripts and images for four hours, so when `pkg/hearth.js` or the thumbnail changes, raise the `?v=` in `index.html` or `_data/projects.yml`.
 
 ## Performance
 
@@ -79,9 +84,10 @@ From this folder:
 (cd _source/rust && cargo build --release --target wasm32-unknown-unknown)
 wasm-bindgen --target web --no-typescript --out-dir pkg _source/rust/target/wasm32-unknown-unknown/release/hearth.wasm
 
-# rebuild the models after editing a script (each overwrites its own .blend and .glb)
+# rebuild models after editing their scripts (camper.py writes only its .glb)
 blender -b --factory-startup --python _source/blender/campfire.py
 blender -b --factory-startup --python _source/blender/visitors.py
+blender -b --factory-startup --python _source/blender/camper.py
 
 # preview on its own at http://localhost:8000/
 python3 -m http.server 8000
@@ -89,4 +95,4 @@ python3 -m http.server 8000
 
 To preview it inside the blog, run `make serve` from the repo root and open http://localhost:4000/projects/baconeggs/.
 
-Jekyll skips `_source/` because of the leading underscore. The page needs `index.html`, `sound.js`, `audio/`, `pkg/` and the `.glb` files. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `campfire.glb` and `visitors.glb` whenever you rebuild them.
+Jekyll skips `_source/` because of the leading underscore. The page needs `index.html`, `sound.js`, `audio/`, `pkg/` and the `.glb` files. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `campfire.glb`, `visitors.glb` and `camper.glb` whenever you rebuild them.
