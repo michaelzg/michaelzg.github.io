@@ -7,9 +7,11 @@ mod face;
 mod flame;
 mod fx;
 mod gfx;
+mod guest;
 mod hiker;
 mod light;
 mod shaders;
+mod thief;
 
 use std::collections::HashMap;
 
@@ -20,8 +22,10 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext as GL, WebGlFramebuffer,
 
 use face::{Expr, Mood};
 use gfx::{Mesh, Msaa, Prog, Target};
-use hiker::{Cue, Look, Visit};
+use guest::{Cue, Guest, Look};
+use hiker::Visit;
 use light::key_dir;
+use thief::Raid;
 
 const TAU: f32 = std::f32::consts::TAU;
 const PI: f32 = std::f32::consts::PI;
@@ -83,7 +87,7 @@ struct Prim {
     half: Vec3,
 }
 
-/// Part of a boot, or of the leg in it. `part` picks the paint in `boot_fs`.
+/// Part of a visitor. `part` picks the paint in `boot_fs` or `fur_fs`.
 struct Piece {
     mesh: Mesh,
     part: f32,
@@ -94,6 +98,32 @@ struct Visitors {
     /// The left boot, its mirror image, and what's above the ankle.
     boots: [Vec<Piece>; 2],
     leg: Vec<Piece>,
+    raccoon: Raccoon,
+}
+
+/// Pairs are its left and its right.
+struct Raccoon {
+    head: Vec<Piece>,
+    ears: [Vec<Piece>; 2],
+    body: Vec<Piece>,
+    arm: Vec<Piece>,
+    hands: [Vec<Piece>; 2],
+    tail: Vec<Piece>,
+}
+
+/// How a piece is placed and bent for one draw. `deform` is described with DEFORM in the shaders.
+struct Pose {
+    model: Mat4,
+    deform: Vec4,
+    wob: Vec2,
+    flop: Vec3,
+    limb: Mat3,
+}
+
+impl Pose {
+    fn send(&self, u: &gfx::U) {
+        u.m4("uModel", &self.model).v4("uDeform", self.deform).v2("uWob", self.wob).v3("uFlop", self.flop).m3("uLimb", &self.limb);
+    }
 }
 
 struct Plume {
@@ -109,6 +139,8 @@ enum FState {
     Held,
     Eaten,
     Falling,
+    /// In somebody else's hands.
+    Taken,
 }
 
 /// One piece of food. Its flight is re-rolled on every flip; `drop` sends it to a flame hand instead.
@@ -282,6 +314,7 @@ struct Progs {
     wood: Prog,
     ground: Prog,
     boot: Prog,
+    fur: Prog,
     dust: Prog,
     hull: Prog,
     fire: Prog,
@@ -450,8 +483,11 @@ pub struct App {
     i_body: usize,
     // ---- things that happen by themselves
     visitors: Option<Visitors>,
-    visit: Option<Visit>,
-    visits: u32,
+    visit: Option<Guest>,
+    /// How often each kind has come, which two came last, and the one that has been sent for.
+    visits: [u32; guest::KINDS],
+    last_two: [Option<usize>; 2],
+    sent_for: Option<usize>,
     next_visit: f32,
     /// The arm doing the mending, and how brightly it lights what's around it.
     mender: Option<usize>,
@@ -619,6 +655,7 @@ impl App {
             wood: prog("wood", cel_vs(), wood_fs())?,
             ground: prog("ground", cel_vs(), ground_fs())?,
             boot: prog("boot", cel_vs(), boot_fs())?,
+            fur: prog("fur", cel_vs(), fur_fs())?,
             dust: prog("dust", dust_vs(), dust_fs())?,
             hull: prog("hull", hull_vs(), hull_fs())?,
             fire: prog("fire", flame::box_vs(), flame::march_fs())?,
@@ -821,7 +858,9 @@ impl App {
             i_body,
             visitors: None,
             visit: None,
-            visits: 0,
+            visits: [0; guest::KINDS],
+            last_two: [None; 2],
+            sent_for: None,
             next_visit: 14.0,
             mender: None,
             hand_light: Vec4::ZERO,
@@ -947,30 +986,64 @@ impl App {
                 idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
             }
             let part = match pr.material.as_str() {
-                "M_Leather" => 0.0,
-                "M_Sole" => 1.0,
-                "M_Lace" => 2.0,
-                "M_Brass" => 3.0,
-                "M_Wool" => 4.0,
-                _ => 5.0,
+                "M_Leather" | "M_FurHead" => 0.0,
+                "M_Sole" | "M_FurBody" => 1.0,
+                "M_Lace" | "M_FurArm" => 2.0,
+                "M_Brass" | "M_FurHand" => 3.0,
+                "M_Wool" | "M_FurTail" => 4.0,
+                "M_Cloth" | "M_FurEar" => 5.0,
+                "M_FurNose" => 6.0,
+                "M_FurEye" => 7.0,
+                _ => 8.0,
             };
             Piece { mesh: gfx::mesh(gl, &[(0, 3, &flip(&pr.pos)), (1, 3, &flip(&pr.nrm)), (2, 2, &uv)], Some(&idx)), part }
         };
         let of = |start: &str, mirror: bool| -> Vec<Piece> {
             asset.nodes.iter().filter(|n| n.name.starts_with(start)).filter_map(|n| n.mesh).flat_map(|m| asset.meshes[m].iter().map(|p| piece(p, mirror)).collect::<Vec<_>>()).collect()
         };
-        let v = Visitors { boots: [of("Boot", false), of("Boot", true)], leg: of("Leg", false) };
-        if v.boots[0].is_empty() || v.leg.is_empty() {
-            return Err(err("no boots in the visitors' model"));
+        let raccoon = Raccoon {
+            head: of("RacHead", false),
+            ears: [of("RacEar", false), of("RacEar", true)],
+            body: of("RacBody", false),
+            arm: of("RacArm", false),
+            hands: [of("RacHand", true), of("RacHand", false)],
+            tail: of("RacTail", false),
+        };
+        let v = Visitors { boots: [of("Boot", false), of("Boot", true)], leg: of("Leg", false), raccoon };
+        if v.boots[0].is_empty() || v.leg.is_empty() || v.raccoon.head.is_empty() {
+            return Err(err("somebody is missing from the visitors' model"));
         }
         self.visitors = Some(v);
         self.next_visit = self.next_visit.max(self.clock + 6.0);
         Ok(())
     }
 
-    /// Testing aid: send the hiker past now, to the right (1) or the left (-1).
+    /// Send for a visitor (0 the hiker, 1 the raccoon). They come at once, or as soon as the fire is free.
+    pub fn send_for(&mut self, kind: usize) {
+        if kind < guest::KINDS && self.on_stage() != kind as i32 {
+            self.sent_for = Some(kind);
+        }
+    }
+
+    /// Who is here now, by the same numbers, or -1.
+    pub fn on_stage(&self) -> i32 {
+        self.visit.as_ref().map_or(-1, |v| v.kind() as i32)
+    }
+
+    /// Who has been sent for and hasn't come yet, or -1.
+    pub fn expected(&self) -> i32 {
+        self.sent_for.map_or(-1, |k| k as i32)
+    }
+
+    /// Start the dice somewhere new, so no two evenings go the same way.
+    pub fn seed(&mut self, n: u32) {
+        self.rng = Rng(n | 1);
+        self.next_visit = self.clock + self.rng.range(11.0, 26.0);
+    }
+
+    /// Testing aid: send the hiker past now, to the right (1) or the left (-1), or the raccoon (0).
     pub fn debug_visit(&mut self, dir: f32) {
-        self.start_visit(if dir < 0.0 { -1.0 } else { 1.0 });
+        if dir == 0.0 { self.start_raid() } else { self.start_hike(dir.signum()) };
     }
 
     /// Testing aid (#snack in the URL): every flip sends `n` pieces to the flame hands.
@@ -1002,12 +1075,13 @@ impl App {
             FState::Held => "held",
             FState::Eaten => "eaten",
             FState::Falling => "falling",
+            FState::Taken => "taken",
         };
         let arms: Vec<String> = self.arms.iter().map(|a| format!("\"{}:{:?}\"", ph(a.phase), a.item)).collect();
         let food: Vec<String> = self.food.iter().map(|f| format!("\"{}\"", fs(f.state))).collect();
         format!(
             "{{\"t\":{:.2},\"flip\":{:.2},\"arms\":[{}],\"food\":[{}],\"mood\":\"{:?}\",\"snack\":{},\"chomp\":{:.2},\"chew_until\":{:.2},\"refill\":{},\"visit\":{:.2}}}",
-            self.clock, self.saute_t, arms.join(","), food.join(","), self.mood, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on, self.visit.as_ref().map_or(-1.0, |v| v.t)
+            self.clock, self.saute_t, arms.join(","), food.join(","), self.mood, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on, self.visit.as_ref().map_or(-1.0, |v| v.time())
         )
     }
 
@@ -1070,6 +1144,9 @@ impl App {
             || !self.food.iter().any(|f| f.state == FState::Pan);
         if busy {
             return; // one thing at a time
+        }
+        if let Some(Guest::Thief(v)) = &mut self.visit {
+            v.startle();
         }
         self.saute_t = t;
         self.poke_t = t;
@@ -1275,8 +1352,12 @@ impl App {
             arm.s = shoulder;
             let out = (turn.inverse() * (arm.hand - body_c)).x * side;
             let hook = 1.0 - smooth(0.70, 1.30, out);
+            let reach = arm.hand.distance(shoulder);
             arm.c = (shoulder + arm.hand) * 0.5 + turn * Vec3::new(side * (0.30 + 0.62 * hook), 0.16 - 0.34 * hook, 0.08 + 0.16 * hook)
-                + Vec3::Y * 0.42 * smooth(1.0, 2.3, arm.hand.distance(shoulder));   // a long reach arches over what's in the way
+                + Vec3::Y * 0.42 * smooth(1.0, 2.3, reach);   // a long reach arches over what's in the way
+            if let Some(via) = mend.and_then(|m| m.via) {
+                arm.c = via * 2.0 - (shoulder + arm.hand) * 0.5;
+            }
             let fore = (arm.hand - bez(arm.s, arm.c, arm.hand, 0.8)).normalize_or(turn * Vec3::new(side, 0.0, 0.0));
             arm.d = fore;
             arm.p = fore.cross(Vec3::Y).normalize_or(Vec3::Z);
@@ -1455,7 +1536,7 @@ impl App {
         let tall = 1.0 - smooth(0.75, 1.25, self.w as f32 / self.h as f32);
         let right = Vec3::new(self.theta.cos(), 0.0, -self.theta.sin());
         // toward the stone, whichever side of him that is from here
-        let side = right.dot(Vec3::X * v.dir);
+        let side = right.dot(Vec3::X * v.side());
         (self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k, self.radius * (1.0 + k * (0.17 + 0.27 * tall)))
     }
 
@@ -1493,7 +1574,8 @@ impl App {
         let jaw = if snack_active && ct > 0.14 && ct < CHEW_T - 0.5 { ((ct - 0.14) * TAU * 1.9).sin().max(0.0).powf(0.7) } else { 0.0 };
         let chomp_imp = if snack_active && ct < 0.25 { 1.0 - ct / 0.25 } else { 0.0 };
         let gulp = if snack_active && ct > CHEW_T - 0.5 && ct < CHEW_T { ((ct - (CHEW_T - 0.5)) / 0.5 * PI).sin() } else { 0.0 };
-        self.flare = self.flare.max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp).max(0.75 * self.expr.heat);
+        let blast = self.visit.as_ref().and_then(|v| v.thief()).map_or(0.0, |v| v.blast());
+        self.flare = self.flare.max(blast).max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp).max(0.75 * self.expr.heat);
 
         // breathing (+ dizzy wobble, chewing, and a lean toward whichever hand is busy)
         let br = (tt * 2.1).sin();
@@ -1652,7 +1734,7 @@ impl App {
             _ => {}
         }
         if look.is_some() {
-            goal.heat *= 0.45;                              // a stone is heavy, but it isn't a flip
+            goal.heat *= 0.45 + 0.55 * blast;               // a stone is heavy, but it isn't a flip
         }
         match look {
             Some(Look::At(p)) => goal.gaze = self.gaze_at(p),
@@ -1769,6 +1851,11 @@ impl App {
                     let (p, r, sc) = self.held_pose(k, mouth);
                     world = Some((p, r, bs * sc));
                 }
+                FState::Taken => {
+                    if let Some(s) = self.visit.as_ref().and_then(|v| v.thief()).and_then(|v| v.rasher()) {
+                        world = Some((s.at, s.rot, bs * s.size));
+                    }
+                }
                 FState::Falling => {
                     let tau = t - f.fall_t0;
                     let g = if f.is_egg { 9.0 } else { 4.0 };
@@ -1872,14 +1959,16 @@ impl App {
         }
 
         // ---- he ate everything: after a beat, breakfast rains down from above
+        // or there's a thief waiting for bacon, and none left to steal
+        let no_bacon = self.sent_for == Some(1) && self.visit.is_none() && self.food.iter().all(|f| f.is_egg || f.state == FState::Eaten);
         if !self.refill_on
             && !self.snack_on
-            && self.food.iter().all(|f| f.state == FState::Eaten)
+            && (no_bacon || self.food.iter().all(|f| f.state == FState::Eaten))
             && self.arms.iter().all(|a| a.phase == APhase::Rest)
             && t > self.last_eat + 1.4
         {
             self.refill_on = true;
-            let mut order: Vec<usize> = (0..self.food.len()).collect();
+            let mut order: Vec<usize> = (0..self.food.len()).filter(|&k| self.food[k].state == FState::Eaten).collect();
             for i in (1..order.len()).rev() {
                 let j = (self.rng.next() * (i + 1) as f32) as usize % (i + 1);
                 order.swap(i, j);
@@ -1925,16 +2014,66 @@ impl App {
         self.place_face();
     }
 
-    fn start_visit(&mut self, dir: f32) {
+    fn start_hike(&mut self, dir: f32) -> bool {
         if self.visitors.is_none() || self.visit.is_some() {
-            return;
+            return false;
         }
         let i = self.loose[if dir > 0.0 { 1 } else { 0 }];
         let n = &self.nodes[i];
         let stone = hiker::Stone { node: i, home: n.bt, rot: n.br, shape: self.shapes[&i].clone() };
-        self.visit = Some(Visit::new(stone, dir, self.visits));
-        self.visits += 1;
+        self.begin(Guest::Hiker(Visit::new(stone, dir, self.visits[0])));
         self.flop = [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 2];
+        true
+    }
+
+    /// The raccoon comes for the nearest rasher. With none in the pan it stays at home.
+    fn start_raid(&mut self) -> bool {
+        let Some(f) = self.food.iter().find(|f| !f.is_egg && f.state == FState::Pan) else { return false };
+        if self.visitors.is_none() || self.visit.is_some() {
+            return false;
+        }
+        let (pan, n) = (&self.nodes[self.i_pan], &self.nodes[f.node]);
+        let rest = Mat4::from_scale_rotation_translation(pan.bs, pan.br, pan.bt) * Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt);
+        let half = n.mesh.map_or(0.5, |m| self.meshes[m][0].half.x);
+        self.begin(Guest::Thief(Raid::new(f.node, &rest, half, self.visits[1])));
+        true
+    }
+
+    fn begin(&mut self, who: Guest) {
+        let kind = who.kind();
+        self.visits[kind] += 1;
+        self.last_two = [self.last_two[1], Some(kind)];
+        self.visit = Some(who);
+    }
+
+    /// Whoever has been sent for, or else anybody, some time, though never the same one three times running.
+    fn next_guest(&mut self) {
+        let t = self.clock;
+        let free = !self.snack_on && !self.refill_on && t - self.saute_t > self.toss_dur + 0.4;
+        if self.visitors.is_none() || !free {
+            return;
+        }
+        let quiet = t - self.saute_t > self.toss_dur + 3.0 && self.pointers.is_empty() && !self.reduced;
+        let kind = match self.sent_for {
+            Some(k) => k,
+            None if t > self.next_visit && quiet => {
+                let k = (self.rng.next() * guest::KINDS as f32) as usize % guest::KINDS;
+                if self.last_two == [Some(k); 2] { (k + 1) % guest::KINDS } else { k }
+            }
+            None => return,
+        };
+        let came = match kind {
+            0 => {
+                let dir = if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
+                self.start_hike(dir)
+            }
+            _ => self.start_raid(),
+        };
+        if came {
+            self.sent_for = None;
+        } else if self.sent_for.is_none() {
+            self.next_visit = t + 6.0;                    // nothing to steal just now
+        }
     }
 
     /// Run whatever is going on round the fire, or see whether it's time something did.
@@ -1942,10 +2081,7 @@ impl App {
         let t = self.clock;
         self.prints.retain(|(_, born)| t - born < PRINT_LIFE);
         let Some(mut v) = self.visit.take() else {
-            let quiet = !self.snack_on && !self.refill_on && t - self.saute_t > self.toss_dur + 3.0 && self.pointers.is_empty() && !self.reduced;
-            if t > self.next_visit && quiet {
-                self.start_visit(if self.visits % 2 == 0 { 1.0 } else { -1.0 });
-            }
+            self.next_guest();
             return;
         };
         for cue in v.step(dt) {
@@ -1983,8 +2119,54 @@ impl App {
                     self.fx.grit(at, Vec3::ZERO, (9.0 * weight) as usize, 0.7);
                     self.quake = (t, 0.35 * weight);
                 }
+                Cue::Patter { at, along, weight } => {
+                    self.dust.fling(at, -along * 0.7, (6.0 * weight).ceil() as usize, 0.75 * weight);
+                    self.fx.grit(at, -along * 1.2, (8.0 * weight) as usize, 0.6 * weight);
+                }
+                Cue::Splash { at, n } => self.fx.splash(at, n),
+                Cue::Jolt { weight } => self.quake = (t, weight),
+                Cue::Scorch { from, to } => {
+                    self.fx.sparks(from.lerp(to, self.rng.next()), 2, 0.9);
+                    self.fx.sparks(to, 3, 1.2);
+                }
             }
         }
+        match &v {
+            Guest::Hiker(v) => self.follow_hiker(v, dt),
+            Guest::Thief(v) => {
+                // the rasher is theirs from when a hand closes on it until it's back in the pan
+                let held = v.rasher().is_some();
+                if let Some(f) = self.food.iter_mut().find(|f| f.node == v.node) {
+                    if held && f.state == FState::Pan {
+                        f.state = FState::Taken;
+                    } else if !held && f.state == FState::Taken {
+                        f.state = FState::Pan;
+                        f.land_t = t;
+                    }
+                }
+            }
+        }
+        // the arm on that side, as he stands when he starts to reach
+        if v.hand(Vec3::ZERO).is_none() {
+            self.mender = None;
+        } else if self.mender.is_none() {
+            let to = v.prize() - self.nodes[self.i_body].world.w_axis.truncate();
+            self.mender = Some(if to.dot(self.face.r) < 0.0 { 0 } else { 1 });
+        }
+        if v.over() {
+            if let Guest::Hiker(v) = &v {
+                let n = &mut self.nodes[v.stone.node];
+                (n.t, n.r) = (n.bt, n.br);
+            }
+            self.next_visit = t + self.rng.range(18.0, 60.0);
+            self.next_expr = t + 0.4;
+            self.mender = None;
+        } else {
+            self.visit = Some(v);
+        }
+    }
+
+    fn follow_hiker(&mut self, v: &Visit, dt: f32) {
         // the bows swing after the boots
         for (k, f) in v.feet().into_iter().enumerate() {
             let at = f.boot.transform_point3(Vec3::new(0.0, 1.2, 0.3));
@@ -1996,22 +2178,6 @@ impl App {
         let (p, r) = v.stone();
         let n = &mut self.nodes[v.stone.node];
         (n.t, n.r) = (p, r);
-        // the arm on that side, as he stands when he starts to reach
-        if v.hand(Vec3::ZERO).is_none() {
-            self.mender = None;
-        } else if self.mender.is_none() {
-            let to = p - self.nodes[self.i_body].world.w_axis.truncate();
-            self.mender = Some(if to.dot(self.face.r) < 0.0 { 0 } else { 1 });
-        }
-        if v.over() {
-            let n = &mut self.nodes[v.stone.node];
-            (n.t, n.r) = (n.bt, n.br);
-            self.next_visit = t + self.rng.range(38.0, 70.0);
-            self.next_expr = t + 0.4;
-            self.mender = None;
-        } else {
-            self.visit = Some(v);
-        }
     }
 
     /// The smear on a node: its own, or the one of the egg white its yolk rides on.
@@ -2044,30 +2210,56 @@ impl App {
             .v3("uCam", cam);
     }
 
-    /// Whether there are boots to draw.
+    /// Whether there is anybody to draw.
     fn walking(&self) -> bool {
-        self.visitors.is_some() && self.visit.as_ref().is_some_and(|v| v.walking())
+        self.visitors.is_some() && self.visit.as_ref().is_some_and(|v| v.hiker().is_none_or(|v| v.walking()))
     }
 
     /// The middle of the passer-by's shadow map.
     fn walk_mid(&self) -> Vec3 {
-        self.visit.as_ref().map_or(Vec3::ZERO, |v| {
-            let [a, b] = v.feet().map(|f| f.boot.w_axis.truncate());
-            (a + b) * 0.5 + Vec3::Y * 0.6
-        })
+        match &self.visit {
+            Some(Guest::Hiker(v)) => {
+                let [a, b] = v.feet().map(|f| f.boot.w_axis.truncate());
+                (a + b) * 0.5 + Vec3::Y * 0.6
+            }
+            Some(Guest::Thief(v)) => v.figure().body.w_axis.truncate() + Vec3::new(0.8, 1.0, 0.0),
+            None => Vec3::ZERO,
+        }
     }
 
-    /// Every piece of both legs, with its place, its bend and the swing of its laces.
-    fn pieces<'a>(&self, who: &'a Visitors, feet: &[hiker::Foot; 2], mut each: impl FnMut(&'a Piece, &Mat4, Vec4, Vec2, Vec3)) {
-        for (k, f) in feet.iter().enumerate() {
-            for p in &who.boots[f.mirrored as usize] {
-                let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
-                each(p, &f.boot, Vec4::new(3.0, 0.0, 0.0, lace), f.bend, self.flop[k].0);
+    /// Every piece of whoever is here, with its place and its bend.
+    fn cast(&self) -> Vec<(&Piece, Pose)> {
+        let mut out = Vec::new();
+        let (Some(who), Some(visit)) = (&self.visitors, &self.visit) else { return out };
+        if !self.walking() {
+            return out;
+        }
+        let rigid = |model: Mat4, deform: Vec4| Pose { model, deform, wob: Vec2::ZERO, flop: Vec3::ZERO, limb: Mat3::IDENTITY };
+        match visit {
+            Guest::Hiker(v) => {
+                for (k, f) in v.feet().into_iter().enumerate() {
+                    for p in &who.boots[f.mirrored as usize] {
+                        let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
+                        out.push((p, Pose { wob: f.bend, flop: self.flop[k].0, ..rigid(f.boot, Vec4::new(3.0, 0.0, 0.0, lace)) }));
+                    }
+                    out.extend(who.leg.iter().map(|p| (p, rigid(f.leg, Vec4::ZERO))));
+                }
             }
-            for p in &who.leg {
-                each(p, &f.leg, Vec4::ZERO, Vec2::ZERO, Vec3::ZERO);
+            Guest::Thief(v) => {
+                let (r, f) = (&who.raccoon, v.figure());
+                let fur = Vec4::new(6.0, 0.030 * f.puff, 0.0, 0.0);
+                let of = |p: &Piece| if p.part < 1.5 { fur } else { Vec4::ZERO };
+                out.extend(r.body.iter().map(|p| (p, rigid(f.body, of(p)))));
+                out.extend(r.head.iter().map(|p| (p, rigid(f.head, of(p)))));
+                for k in 0..2 {
+                    out.extend(r.ears[k].iter().map(|p| (p, rigid(f.ears[k], Vec4::ZERO))));
+                    out.extend(r.hands[k].iter().map(|p| (p, rigid(f.hands[k].0, Vec4::new(5.0, f.hands[k].1, 0.0, 0.0)))));
+                    out.extend(r.arm.iter().map(|p| (p, Pose { limb: f.arms[k], ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.25 * f.puff), 0.0, 0.0)) })));
+                }
+                out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
             }
         }
+        out
     }
 
     /// Which way each mesh flexes: rashers sizzle, yolks and whites slosh.
@@ -2077,7 +2269,8 @@ impl App {
             Kind::Bacon(_) => {
                 let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
                 let curl = 0.5 + 0.5 * (self.time * 1.6 + ph).sin();
-                (Vec4::new(1.0, half.x, curl * (1.0 + self.boost), ph), Vec2::ZERO)
+                let hold = self.visit.as_ref().and_then(|v| v.thief()).filter(|v| v.node == ni).and_then(|v| v.rasher());
+                (Vec4::new(1.0, half.x, curl * (1.0 + self.boost), ph), hold.map_or(Vec2::ZERO, |s| s.sag))
             }
             Kind::Yolk | Kind::Egg(_) => {
                 let k = if let Kind::Egg(k) = kind { Some(k) } else { self.nodes[ni].parent.and_then(owner) };
@@ -2114,14 +2307,14 @@ impl App {
                 }
             }
         });
-        let feet = self.visit.as_ref().filter(|_| self.walking()).map(|v| v.feet());
-        let who = self.visitors.as_ref().zip(feet.as_ref());
-        if let Some((who, feet)) = who {
+        let (cast, square) = (self.cast(), self.visit.as_ref().and_then(|v| v.thief()).map_or(Vec3::X, |v| v.figure().square));
+        if !cast.is_empty() {
             self.light.cast_walk(gl, &light::walk_matrix(self.walk_mid()), |u| {
-                self.pieces(who, feet, |p, m, deform, bend, flop| {
-                    u.m4("uModel", m).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop);
+                u.v3("uLimbUp", square);
+                for (p, pose) in &cast {
+                    pose.send(u);
                     p.mesh.draw(gl, GL::TRIANGLES);
-                });
+                }
             });
         }
         self.light.bind(gl);
@@ -2188,13 +2381,24 @@ impl App {
                     }
                     Kind::Ground => {
                         u.v4("uLog0", self.logs[0]).v4("uLog1", self.logs[1]).v2("uLogR", self.log_r);
-                        u.v4("uSocket", self.visit.as_ref().map_or(Vec4::ZERO, |v| v.socket())).i("uPrints", self.prints.len() as i32);
+                        u.v4("uSocket", self.visit.as_ref().map_or(Vec4::ZERO, |v| v.hiker().map_or(Vec4::ZERO, |v| v.socket()))).i("uPrints", self.prints.len() as i32);
                         for (name, (at, born)) in PRINTS.iter().zip(&self.prints) {
                             let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
                             u.v4(name, at.truncate().extend(at.w * fresh.max(0.01)));
                         }
-                        if let Some([a, b]) = &feet {
-                            u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
+                        match &self.visit {
+                            Some(Guest::Hiker(v)) => {
+                                let [a, b] = v.feet();
+                                u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
+                            }
+                            Some(Guest::Thief(v)) => {
+                                // one long shadow, as wide as it is
+                                let f = v.figure();
+                                let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
+                                let (a, b) = (at - side, at + side);
+                                u.v4("uSole0", Vec4::new(a.x, a.z, b.x, b.z)).v4("uSole1", Vec4::new(a.x, a.z, b.x, b.z)).v2("uLift", Vec2::ZERO);
+                            }
+                            None => {}
                         }
                     }
                     Kind::Shell => {}
@@ -2204,14 +2408,19 @@ impl App {
         }
 
         // ---- whoever is passing
-        if let Some((who, feet)) = who {
-            let u = self.p.boot.bind(gl);
+        if !cast.is_empty() {
+            let raid = self.visit.as_ref().and_then(|v| v.thief()).map(|v| v.figure());
+            let u = if raid.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
             self.lights(&u, cam);
-            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO);
-            self.pieces(who, feet, |p, m, deform, bend, flop| {
-                u.m4("uModel", m).m3("uNrmMat", &Mat3::from_mat4(*m)).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop).f("uPart", p.part);
+            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
+            if let Some(f) = &raid {
+                u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
+            }
+            for (p, pose) in &cast {
+                pose.send(&u);
+                u.m3("uNrmMat", &Mat3::from_mat4(pose.model)).f("uPart", p.part);
                 p.mesh.draw(gl, GL::TRIANGLES);
-            });
+            }
         }
 
         // ---- raw eggs falling in their shells (during a refill)
@@ -2259,15 +2468,25 @@ impl App {
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
         }
-        if let Some((who, feet)) = who {
-            u.v3("uSmear", Vec3::ZERO);
-            self.pieces(who, feet, |p, m, deform, bend, flop| {
-                let (w, col) = [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize];
-                let far = smooth(3.7, 8.6, Vec2::new(m.w_axis.x, m.w_axis.z).length()).max(0.001);
-                u.m4("uModel", m).m3("uNrmMV", &Mat3::from_mat4(view * *m).inverse().transpose()).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop);
-                u.f("uWidth", w * dpr).v3("uCol", srgb(col)).v4("uDusk", srgb(NIGHT).extend(far));
-                p.mesh.draw(gl, GL::TRIANGLES);
-            });
+        u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
+        let raid = self.visit.as_ref().and_then(|v| v.thief()).map(|v| v.figure().dim);
+        for (p, pose) in &cast {
+            // the pen each part is drawn with, and where the night swallows it
+            let (w, col) = if raid.is_some() {
+                [(1.9, 0x1c1220), (2.1, 0x1c1220), (1.9, 0x1c1220), (1.7, 0x0c070e), (1.9, 0x1c1220), (1.9, 0x1c1220), (1.4, 0x0c070e), (1.3, 0x0c070e), (0.5, 0x6a5a60)][p.part as usize]
+            } else {
+                [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize]
+            };
+            let at = if pose.deform.x == 4.0 { pose.limb.z_axis } else { pose.model.w_axis.truncate() };
+            let dark = if raid.is_some() { (2.95, 4.6) } else { (3.7, 8.6) };
+            let far = smooth(dark.0, dark.1, Vec2::new(at.x, at.z).length()).max(raid.unwrap_or(0.0)).max(0.001);
+            if raid.is_some() && far > 0.93 {
+                continue;
+            }
+            pose.send(&u);
+            u.m3("uNrmMV", &Mat3::from_mat4(view * pose.model).inverse().transpose());
+            u.f("uWidth", w * dpr).v3("uCol", srgb(col)).v4("uDusk", srgb(NIGHT).extend(far));
+            p.mesh.draw(gl, GL::TRIANGLES);
         }
         gl.cull_face(GL::BACK);
 
@@ -2344,6 +2563,7 @@ impl App {
                 .v3("uHeart", self.face.o - self.face.f * 0.38 - Vec3::Y * 0.10)
                 .f("uHot", self.expr.heat)
                 .f("uGust", self.gust)
+                .f("uHush", self.visit.as_ref().and_then(|v| v.thief()).map_or(0.0, |v| v.hush()))
                 .f("uJitter", ((self.frames % 1024) as f32 * 0.618_034).fract())
                 .f("uFlick", self.flicker.clamp(0.8, 1.35))
                 .v2("uPuff", self.expr.puff)

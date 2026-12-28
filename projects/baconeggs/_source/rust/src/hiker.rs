@@ -7,10 +7,8 @@
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
 use crate::face::Mood;
+use crate::guest::{keys, Cue, Hand, Look, GROUND};
 use crate::{bez, ease_io, ease_out, ease_out_back, smooth, PI, TAU};
-
-/// Height of the bare earth (GROUND in campfire.py).
-pub const GROUND: f32 = -0.67;
 
 /// From one foot to the other, and how long each step takes: an unhurried trudge.
 const STRIDE: f32 = 3.3;
@@ -47,18 +45,6 @@ const BACK: f32 = 9.05;
 const HOME: f32 = 9.75;
 const END: f32 = 12.2;
 
-/// Something that just happened, for the scene to react to.
-pub enum Cue {
-    /// A boot came down: where its sole is, which way it points, how hard it hit, and which foot (-1 mirrored).
-    Step { at: Vec3, along: Vec3, weight: f32, side: f32 },
-    /// A boot pushed off.
-    Push { at: Vec3, along: Vec3 },
-    /// Toe against stone.
-    Kick { at: Vec3, along: Vec3 },
-    /// The stone knocked on the ground.
-    Knock { at: Vec3, weight: f32 },
-}
-
 #[derive(Clone, Copy)]
 pub struct Foot {
     pub boot: Mat4,
@@ -69,18 +55,6 @@ pub struct Foot {
     pub sole: Vec4,
     pub lift: f32,
     pub mirrored: bool,
-}
-
-/// The hand that mends things: where it is, how far the arm is out, how closed the fingers are.
-pub struct Hand {
-    pub at: Vec3,
-    pub ext: f32,
-    pub grip: f32,
-}
-
-pub enum Look {
-    You,
-    At(Vec3),
 }
 
 /// The stone that gets kicked: its place in the ring and its shape.
@@ -105,13 +79,6 @@ pub struct Visit {
     curl: Vec3,
     axis: Vec3,
     spin: f32,
-}
-
-/// Values at given times, eased from each to the next.
-fn keys(k: &[(f32, f32)], u: f32) -> f32 {
-    let i = k.iter().rposition(|&(t, _)| u >= t).unwrap_or(0).min(k.len() - 2);
-    let ((a, x), (b, y)) = (k[i], k[i + 1]);
-    x + (y - x) * smooth(a, b, u)
 }
 
 impl Visit {
@@ -343,7 +310,7 @@ impl Visit {
             let u = (b - BACK) / (HOME - BACK);
             (above.lerp(side, ease_io(u)), 1.0 - smooth(0.50, 1.0, u), 0.0)
         };
-        Some(Hand { at, ext, grip })
+        Some(Hand { at, ext, grip, via: None })
     }
 
     // ---------------------------------------------------------------- the fire's part

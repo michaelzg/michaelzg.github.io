@@ -1,6 +1,6 @@
 # Bacon and Eggs
 
-A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own: a hiker tramps past, kicks a stone out of the ring, and the fire puts it back. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
+A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. Two faint icons in the corner bring either on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
 ## Architecture
 
@@ -11,15 +11,17 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
 ```
 
 - **Models (`campfire.glb`).** `campfire.py` builds everything from code: skillet, three rashers, three eggs with yolks, the shell used for falling eggs, two split logs, coals, stones and ground. There are no textures. Material names pick the shader, and UVs carry its data (along and across a rasher, distance to an egg's edge). The fire spirit isn't a mesh.
-- **Models (`visitors.glb`).** `visitors.py` builds whoever passes by, so far one hiking boot and a trouser leg; the renderer mirrors the boot for the other foot. The page loads this file after the fire is burning, and the scene works without it.
+- **Models (`visitors.glb`).** `visitors.py` builds whoever turns up: one hiking boot and a trouser leg, and the raccoon, whose parts are in `raccoon.py`. The renderer mirrors the boot, ear and hand for the other side, and bends the arms and tail along curves. The page loads this file after the fire is burning, and the scene works without it.
 - **Renderer (Rust compiled to wasm).** It drives raw WebGL2 through `web-sys`, with no JS framework:
   - `lib.rs`: app state and animation. This covers the orbit camera, the pan toss with per-item flips, sloshing yolks, flame arms that catch and feed food, chewing, and breakfast falling from above once the pan is empty. It also holds the render loop.
-  - `hiker.rs`: the passing hiker, from footfalls to the fire setting the stone back. See Events.
+  - `guest.rs`: what all events have in common, and the list of them. See Events.
+  - `hiker.rs`: the passing hiker, from footfalls to the fire setting the stone back.
+  - `thief.rs`: the raccoon, from two eyes in the dark to the fire patting the rasher flat.
   - `dust.rs`: the dust that boots and stones kick up.
   - `face.rs`: the expressions. Each mood is one set of numbers for eyes, brows, mouth and marks. To add one, extend `Mood` and `Expr::of`.
   - `flame.rs`: the fire, from its noise texture to the pass that lays it over the scene and draws his face.
-  - `light.rs`: the moonlight's shadow maps (one for the camp, one that follows the hiker) and a brush-stroke texture.
-  - `shaders.rs`: the GLSL, one shader per thing (bacon, egg white, yolk, iron, grease, wood, ground, boots, dust), the drawing of the face, plus ink, steam, particles and the film finish.
+  - `light.rs`: the moonlight's shadow maps (one for the camp, one that follows whoever is visiting) and a brush-stroke texture.
+  - `shaders.rs`: the GLSL, one shader per thing (bacon, egg white, yolk, iron, grease, wood, ground, boots, fur, dust), the drawing of the face, plus ink, steam, particles and the film finish.
   - `gfx.rs`: WebGL helpers, including multisampling with a separate glow buffer, and depth that later passes can read.
   - `assets.rs`: the GLB loader.
   - `fx.rs`: CPU particles.
@@ -30,17 +32,20 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - *Face.* It is drawn at full size on a smooth form just inside the fire, so it never warps, and it turns to follow the camera.
   - *Arms.* They are rooted inside his body and share its heat field, so there is no seam. When he eats, the elbow swings out and the hand stops beside his mouth, clear of his face.
 - **Flicker.** `gust` sets how high the fire reaches and `flicker` how bright it burns. The wood, ground and iron are lit by the same flicker.
-- **Events.** The first hiker comes 14 seconds in, or 6 seconds after `visitors.glb` arrives if that is later. After that one comes 38 to 70 seconds after the last has finished, alternating direction. One never starts while he is eating, just after a toss, or while someone is dragging, and none start under `prefers-reduced-motion`.
-  - *Timeline.* A `Visit` works out feet, stone, hand, gaze and mood from the seconds since it began, so any moment can be drawn on its own. Times are counted from the kick.
-  - *Cues.* `Visit::step` reports each footfall, push-off, kick and knock as a `Cue`. `lib.rs` turns those into dust, grit, bootprints, sparks and a rattle of the pan.
-  - *Camera.* It eases back and toward the stone while the hiker is about, further on tall screens (`framing`).
-  - *Testing.* `App.debug_visit(1)` starts one walking right, `debug_visit(-1)` left.
+- **Events.** With no button pressed they come by themselves in random order, though never the same one three times running. The first comes 11 to 26 seconds in, and each later one 18 to 60 seconds after the last has finished. None starts while he is eating, just after a toss, or while someone is dragging, and none start unasked under `prefers-reduced-motion`.
+  - *Buttons.* Each event has an icon in the bottom right corner of `index.html`, in the order `guest.rs` numbers them. Pressing one calls `App.send_for`, and that event starts at once, or next if another is on. The icon pulses while its event waits and glows while it plays. The buttons appear once `visitors.glb` has arrived; under `prefers-reduced-motion` they show straight away and the file loads on the first press.
+  - *Timeline.* A `Visit` (hiker) or `Raid` (raccoon) works out every pose, hand, gaze and mood from the seconds since it began, so any moment can be drawn on its own.
+  - *Cues.* Each step forward reports what just happened as a list of `Cue`s: footfalls, a kick, hot fat jumping. `lib.rs` turns those into dust, grit, bootprints, sparks and a rattle of the pan.
+  - *Raccoon.* It takes the first rasher left in the pan. A tap while it is sneaking up scares it off. If it is sent for when the bacon is gone, more falls from above first.
+  - *Camera.* It eases back and toward the action, further on tall screens (`framing`).
+  - *Adding one.* Give it a file like `thief.rs`, a variant in `Guest`, a start in `next_guest`, and a button.
+  - *Testing.* `App.debug_visit(1)` starts a hiker walking right, `debug_visit(-1)` left, and `debug_visit(0)` the raccoon.
 - **Frame.** Shadow map, then opaque cels and their ink, then the MSAA resolve of colour, glow and depth, then the fire and face, then steam and particles, then bloom and the film finish (halation and a little grain). Every frame is drawn, and `index.html` holds fast screens to about 60 a second.
 - **Page.** `index.html` loads `pkg/hearth.js`, the wasm and the model, all relative to this folder. It forwards pointer, wheel and resize events and calls `App.frame(dt)` from `requestAnimationFrame`. `visitors.glb` follows once the first frame is up. It has no external dependencies. Cloudflare and browsers keep scripts and images for four hours, so when `pkg/hearth.js` or the thumbnail changes, raise the `?v=` in `index.html` or `_data/projects.yml`.
 
 ## Performance
 
-In headless Chrome on one Mac, the median time to draw and read back a frame was 10 ms at 1280×800, 15 ms at the 3-megapixel cap `index.html` sets, and 7 ms at the 1.2-megapixel phone cap. A passing hiker adds 1 to 2.5 ms. Moving the camera makes no difference, because the fire is redrawn every frame anyway. Results are device-specific.
+In headless Chrome on one Mac, the median time to draw and read back a frame was 9 ms at 1280×800, 14 ms at the 3-megapixel cap `index.html` sets, and 7 ms at the 1.2-megapixel phone cap. Events add up to 2.5 ms, except the half second when the fire flares at the raccoon, which reaches 19 ms at the 3-megapixel cap. Moving the camera makes no difference, because the fire is redrawn every frame anyway. Results are device-specific.
 
 Particle uploads use a temporary view of wasm memory. The page fetches the model alongside wasm initialization.
 
@@ -51,7 +56,7 @@ Prerequisites:
 - Rust, with `rustup target add wasm32-unknown-unknown`.
 - `wasm-bindgen-cli` 0.2.100, which must match the crate: `cargo install wasm-bindgen-cli --version 0.2.100`.
 - Python 3.
-- Blender 4.2 or later, only if you change the model. On macOS the binary is `/Applications/Blender.app/Contents/MacOS/Blender`.
+- Blender 4.2 or later, only if you change a model. On macOS the binary is `/Applications/Blender.app/Contents/MacOS/Blender`.
 
 From this folder:
 

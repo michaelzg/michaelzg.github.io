@@ -24,7 +24,39 @@
   }
   #hint.show { opacity: .85; animation: sway 2.6s ease-in-out infinite; }
   @keyframes sway { 0%,100% { transform: translateX(-50%) rotate(-10deg); } 50% { transform: translateX(-50%) rotate(10deg); } }
-  @media (prefers-reduced-motion: reduce) { #hint.show { animation: none; } }
+
+  /* one small mark for each thing that can happen: faint until it's wanted, ember-lit while it's going on */
+  #events {
+    position: fixed; display: flex; flex-direction: column;
+    right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    opacity: 0; visibility: hidden; transition: opacity 1.6s ease, visibility 0s 1.6s;
+  }
+  #events.ready { opacity: 1; visibility: visible; transition-delay: 0s; }
+  #events button {
+    width: 48px; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
+    color: #f4e3c3; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    opacity: .42; transition: opacity .35s ease, color .6s ease;
+  }
+  #events svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
+  #events button:focus-visible { opacity: 1; outline: 2px solid #ffc27a; outline-offset: -3px; }
+  #events button:active svg { transform: scale(.92); }
+  @media (hover: hover) { #events button:hover { opacity: 1; } }
+  #events [data-state="here"] { opacity: .95; color: #ffb35c; cursor: default; }
+  #events [data-state="coming"] { opacity: .95; animation: coming 1.5s ease-in-out infinite; }
+  @keyframes coming { 50% { opacity: .4; } }
+  .eye { transform-box: fill-box; transform-origin: 50% 55%; animation: blink 7.3s infinite; }
+  .eye + .eye { animation-delay: .05s; }
+  @keyframes blink { 0%, 90%, 93.5%, 96%, 100% { transform: none; } 91.5%, 94.7% { transform: scaleY(.06); } }
+  .pupils { transition: transform .3s ease; }
+  .print { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
+  @media (hover: hover) {
+    button:hover .pupils { transform: translate(-1.7px, -.9px); }
+    button:hover .print { transform: rotate(-9deg) translateY(-1px); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #hint.show, .eye, #events [data-state="coming"] { animation: none; }
+    .pupils, .print { transition: none; }
+  }
 </style>
 </head>
 <body>
@@ -35,9 +67,37 @@
   <path d="M22 8c-2.6 3-4 5.2-4 7.4a4 4 0 0 0 8 0c0-2.2-1.4-4.4-4-7.4z" fill="#ff8a2a" stroke="none"/>
 </svg>
 
+<!-- in the order of guest.rs -->
+<div id="events" role="group" aria-label="Make something happen">
+  <button type="button" aria-label="Send a hiker past the fire">
+    <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
+      <mask id="tread">
+        <path fill="#fff" d="M0 0h44v44H0z"/>
+        <path fill="none" stroke="#000" stroke-width="1.7" stroke-linejoin="round" d="M12 13.2l4.6-2.3 5.4 2.7 5.4-2.7 4.6 2.3M12 17.8l4.6-2.3 5.4 2.7 5.4-2.7 4.6 2.3M12 22.4l4.6-2.3 5.4 2.7 5.4-2.7 4.6 2.3M14 34.2l8-2.4 8 2.4"/>
+      </mask>
+      <g transform="rotate(16 22 22)">
+        <g class="print" mask="url(#tread)">
+          <path d="M22.4 4.6c5.2 0 8 4.6 7.6 10.2-.3 4.2-2.3 6.6-2.7 10.7-3.2.9-6.6.9-9.6 0-.3-3.8-2.8-6-3.1-10.7-.4-5.8 2.6-10.2 7.8-10.2z"/>
+          <path d="M17.9 28.6c3 .8 6.2.8 9.2 0 .9 5.4-.3 10.8-4.6 10.8s-5.5-5.4-4.6-10.8z"/>
+        </g>
+      </g>
+    </svg>
+  </button>
+  <button type="button" aria-label="Tempt the bacon thief">
+    <svg viewBox="0 0 44 44" aria-hidden="true">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".55">
+        <path d="M7.5 15.5c-.9-4.2.4-7.4 2.9-8 2.3-.5 4.7 1.2 6 3.8"/>
+        <path d="M36.5 15.5c.9-4.2-.4-7.4-2.9-8-2.3-.5-4.7 1.2-6 3.8"/>
+      </g>
+      <g class="eye"><ellipse cx="14.3" cy="24" rx="5.7" ry="5.9" fill="currentColor"/><g class="pupils"><ellipse cx="14.9" cy="24.3" rx="2.7" ry="3.5" fill="#17122a"/><circle cx="13.9" cy="22.7" r="1.1" fill="currentColor"/></g></g>
+      <g class="eye"><ellipse cx="29.7" cy="24" rx="5.7" ry="5.9" fill="currentColor"/><g class="pupils"><ellipse cx="29.1" cy="24.3" rx="2.7" ry="3.5" fill="#17122a"/><circle cx="28.1" cy="22.7" r="1.1" fill="currentColor"/></g></g>
+    </svg>
+  </button>
+</div>
+
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=4';
+import init, { App } from './pkg/hearth.js?v=5';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -51,6 +111,7 @@ const [, glb] = await Promise.all([
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
+app.seed(Math.random() * 2 ** 32);
 
 function resize() {
   const w = innerWidth, h = innerHeight;
@@ -94,6 +155,7 @@ function loop(now) {
   if (now - last < 11) return;   // fire needs no more than 60 or so frames a second, even on faster screens
   app.frame(Math.min(0.05, (now - last) / 1000));
   last = now;
+  showEvents();
 }
 function resume() {
   last = performance.now();
@@ -106,15 +168,38 @@ requestAnimationFrame(() => {
   setTimeout(() => { if (!dragged) hint.classList.add('show'); }, 2500);
 });
 
-// Whoever wanders past the campfire loads once the fire is already burning, and the scene is whole without them.
-if (!reduced) {
-  asset('./visitors.glb')
-    .then(async response => {
-      if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
-      app.add_visitors(new Uint8Array(await response.arrayBuffer()));
-    })
-    .catch(error => console.warn('No visitors tonight.', error));
+// Things happen by themselves, at any time and in any order. A button makes its one happen now, or next if the fire
+// already has his hands full.
+const events = document.getElementById('events');
+const buttons = [...events.children];
+function showEvents() {
+  const here = app.on_stage(), coming = app.expected();
+  if (here === showEvents.here && coming === showEvents.coming) return;
+  [showEvents.here, showEvents.coming] = [here, coming];
+  buttons.forEach((button, i) => {
+    button.dataset.state = i === here ? 'here' : i === coming ? 'coming' : '';
+    button.setAttribute('aria-disabled', i === here);
+  });
 }
+
+// Whoever visits the campfire loads once the fire is already burning, and the scene is whole without them. Where less
+// motion is wanted nobody comes unasked, so they load when they're asked for.
+let visitors;
+const loadVisitors = () => visitors ??= asset('./visitors.glb')
+  .then(async response => {
+    if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
+    app.add_visitors(new Uint8Array(await response.arrayBuffer()));
+    events.classList.add('ready');
+  })
+  .catch(error => {
+    events.classList.remove('ready');
+    console.warn('No visitors tonight.', error);
+  });
+buttons.forEach((button, i) => button.addEventListener('click', () => {
+  app.send_for(i);
+  loadVisitors();
+}));
+if (reduced) events.classList.add('ready'); else loadVisitors();
 </script>
 </body>
 </html>

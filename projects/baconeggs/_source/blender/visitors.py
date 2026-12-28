@@ -1,5 +1,6 @@
-"""Model whoever passes the campfire: for now a hiker, seen from the shins down. Only the left boot is built;
-the renderer mirrors it. As in campfire.py there are no textures, and UVs carry what the shaders need.
+"""Model whoever turns up at the campfire: a hiker, seen from the shins down, and a raccoon (raccoon.py). Only the
+left boot is built; the renderer mirrors it. As in campfire.py there are no textures, and UVs carry what the shaders
+need.
 
 Run from the projects/baconeggs/ folder. It writes _source/blender/visitors.blend and visitors.glb:
 
@@ -17,6 +18,7 @@ from mathutils import Vector, noise
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
+import raccoon  # noqa: E402
 from campfire import TAU, grid_faces, mesh, node, smooth  # noqa: E402
 
 OUT_BLEND = os.path.join(HERE, "visitors.blend")
@@ -376,6 +378,7 @@ def main():
     leg = node("Leg", ANKLE)
     for me in (sock(), trousers()):
         node(me.name, (0, 0, 0), leg, mesh=me)
+    raccoon.build()
     bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND, compress=True)
     bpy.ops.export_scene.gltf(filepath=OUT_GLB, export_format="GLB", export_yup=True, export_cameras=False,
                               export_lights=False, export_animations=False)

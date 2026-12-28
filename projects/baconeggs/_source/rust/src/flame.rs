@@ -39,6 +39,7 @@ uniform highp sampler2D uDepth; uniform highp sampler3D uNoise;
 uniform vec3 uBody; uniform vec3 uSquash; uniform vec3 uPan; uniform vec2 uAim; uniform vec3 uHeart;
 uniform float uTime; uniform float uFlare; uniform float uHot; uniform float uGust; uniform float uFlick; uniform vec2 uPuff;
 uniform vec4 uLog0; uniform vec4 uLog1; uniform float uJitter;
+uniform float uHush;                                       // 1 when the flames on the handle's side burn low
 in vec3 vW; layout(location=0) out vec4 o;
 
 vec4 nz(vec3 p){ return texture(uNoise, p); }              // four unrelated clouds, 0..1
@@ -119,6 +120,7 @@ float heat(vec3 p, out float clear, out float limbs){
   clear = h > 0.2 ? max(r - R - 0.55, inner - r - 0.35) : max(max(abs(p.x) - 2.35, abs(p.z) - 1.75), 0.0);
   float toward = l.y/max(r, 1e-3);                         // low in front so breakfast shows, tall behind
   float tall = mix(1.02, 0.34, smoothstep(-0.25, 0.70, toward))*uGust*(1.0 + 0.40*uFlare);
+  tall *= 1.0 - 0.72*uHush*smoothstep(0.35, 0.85, -p.x/max(length(p.xz), 1e-3) + 0.25*p.z/max(length(p.xz), 1e-3));
   float k = max(p.y - 0.55, 0.0)/tall, kk = min(k, 1.0);
   T += (sheet - 0.25)*mix(0.52, 1.50, kk) + (fine - 0.3)*mix(0.46, 0.28, kk) + (n - 0.5)*mix(1.35, 1.7, kk) - 1.35*k;
   T -= 0.30*smoothstep(0.30, 0.95, p.y)*(1.0 - kk);          // cooler where the iron takes its heat

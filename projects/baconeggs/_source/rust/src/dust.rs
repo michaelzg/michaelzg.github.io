@@ -5,7 +5,7 @@ use glam::{Mat4, Vec2, Vec3};
 use web_sys::{WebGl2RenderingContext as GL, WebGlBuffer, WebGlVertexArrayObject};
 
 use crate::gfx::Prog;
-use crate::hiker::GROUND;
+use crate::guest::GROUND;
 use crate::{Rng, NEAR_FAR, TAU};
 
 struct Puff {

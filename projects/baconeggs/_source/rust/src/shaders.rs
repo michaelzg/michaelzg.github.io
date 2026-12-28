@@ -35,34 +35,57 @@ vec3 hash3(vec2 p){
 }
 "#;
 
-/// Bacon sizzle, and the slosh of a yolk. uDeform = (kind, size, amount, phase): kind 1 is a rasher (half
-/// length, curl), kind 2 a dome that leans by uWob the higher up it goes (height), kind 3 a boot that bends at the
-/// toes and the ankle by uWob (its laces swing by uFlop), kind 0 is rigid.
+/// Everything that flexes. uDeform = (kind, size, amount, phase):
+/// 1 a rasher (half length, curl), which also sags in the middle by uWob.x and droops at its left end by uWob.y;
+/// 2 a dome that leans by uWob the higher up it goes (height);
+/// 3 a boot that bends at the toes and the ankle by uWob (phase 1: its laces, which swing by uFlop);
+/// 4 something long, modelled straight along z, bent along the curve in uLimb (how fat);
+/// 5 a hand whose fingers curl (0 open, 1 shut);
+/// 6 fur that stands on end (how far).
+/// 0 is rigid.
 const DEFORM: &str = r#"
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
 uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
+uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
-// how far a point of the boot is turned: toe section, shaft
-vec2 bent(vec3 p){ return vec2(-uWob.x*smoothstep(0.50, 0.78, p.z), uWob.y*smoothstep(0.62, 1.30, p.y)*step(p.z, 0.70)); }
-vec3 turned(vec3 p, vec3 n){                               // a normal, carried round with the bend
-  if (uDeform.x < 2.5) return n;
-  vec2 a = bent(p); n.yz = spun(n.yz, a.x + a.y); return n;
-}
-vec3 deform(vec3 p){
-  if (uDeform.x > 2.5) {
-    vec2 a = bent(p);
+void deform(inout vec3 p, inout vec3 n){
+  if (uDeform.x > 5.5) {
+    p += n*uDeform.y;
+  } else if (uDeform.x > 4.5) {
+    float side = sign(p.x);
+    if (aUv.x > 4.5) {                                     // the thumb swings under to meet the fingers
+      vec2 root = vec2(0.066, -0.008); float a = -side*1.10*uDeform.y;
+      root.x *= side; p.xy = spun(p.xy - root, a) + root; n.xy = spun(n.xy, a);
+    } else if (p.z > 0.165) {                              // KNUCKLE in raccoon.py
+      float bend = max(uDeform.y, 1e-3)*7.4, s = p.z - 0.165, a = bend*s;
+      p.zy = vec2(0.165 + sin(a)/bend + p.y*sin(a), (cos(a) - 1.0)/bend + p.y*cos(a));
+      n.zy = vec2(n.z*cos(a) + n.y*sin(a), n.y*cos(a) - n.z*sin(a));
+    }
+  } else if (uDeform.x > 3.5) {
+    float t = p.z; vec2 r = p.xy*uDeform.y;
+    vec3 a = uLimb[0], c = uLimb[1], b = uLimb[2], way = 2.0*mix(c - a, b - c, t);
+    float l = length(way); vec3 T = way/l, N = normalize(cross(uLimbUp, T)), B = cross(T, N);
+    p = mix(mix(a, c, t), mix(c, b, t), t) + N*r.x + B*r.y;
+    n = normalize(N*n.x + B*n.y + T*n.z/l);
+  } else if (uDeform.x > 2.5) {
+    // how far this point is turned: toe section, shaft
+    vec2 a = vec2(-uWob.x*smoothstep(0.50, 0.78, p.z), uWob.y*smoothstep(0.62, 1.30, p.y)*step(p.z, 0.70));
     p.yz = spun(p.yz - vec2(0.12, 0.62), a.x) + vec2(0.12, 0.62);
     p.yz = spun(p.yz - vec2(0.60, -0.15), a.y) + vec2(0.60, -0.15);
+    n.yz = spun(n.yz, a.x + a.y);
+    if (uDeform.w > 0.5) p += uFlop*aUv.y;
   } else if (uDeform.x > 1.5) {
     float h = clamp(p.y/uDeform.y, 0.0, 1.0);
     p.xz += uWob*h*sqrt(h);
     p.y *= 1.0 - 0.5*dot(uWob, uWob)*30.0*h;
   } else if (uDeform.x > 0.5) {
-    float u = p.x / uDeform.y;
+    float u = p.x / uDeform.y, e = 0.5 - 0.5*u;
     p.y += 0.030*uDeform.z*u*u*u*u
          + 0.0045*sin(p.x*11.0 + uTime*3.2 + uDeform.w)
          + 0.0022*sin(p.x*23.0 - uTime*5.0 + uDeform.w*2.0);
+    p.y -= uWob.x*(1.0 - u*u) + uWob.y*e*e;
+    n.x -= (2.0*uWob.x*u + uWob.y*e)/uDeform.y*n.y;
   }
-  return p;
 }
 "#;
 
@@ -70,14 +93,12 @@ pub fn cel_vs() -> String {
     format!(
         "{HEAD}{DEFORM}{}",
         r#"
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
 uniform mat4 uModel; uniform mat4 uViewProj; uniform mat3 uNrmMat; uniform vec3 uSmear;
 out vec3 vW; out vec3 vN; out vec2 vUv; out vec3 vL;
 void main(){
-  vec3 p = deform(aPos); vL = aPos;
-  if (uDeform.w > 0.5 && uDeform.x > 2.5) p += uFlop*aUv.y;
+  vec3 p = aPos, n = aNrm; deform(p, n); vL = aPos;
   vec4 w = uModel * vec4(p, 1.0);
-  vN = normalize(uNrmMat * turned(aPos, aNrm)); vUv = aUv;
+  vN = normalize(uNrmMat * n); vUv = aUv;
   if (dot(uSmear, uSmear) > 1e-6) w.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(vN, normalize(uSmear)));
   vW = w.xyz;
   gl_Position = uViewProj * w;
@@ -97,6 +118,16 @@ vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), 
 float cut(float e, float v){ float w = fwidth(v)*0.75 + 1e-5; return smoothstep(e - w, e + w, v); }
 float hair(float v, float at, float w){ float a = fwidth(v)*0.75 + 1e-5; return 1.0 - smoothstep(w - a, w + a, abs(v - at)); }
 float handLight(vec3 w){ return uHand.w*clamp(1.18 - length(w - uHand.xyz)/1.65, 0.0, 1.0); }
+"#;
+
+/// Firelight on whoever walks up to it, in four flat steps.
+const WARM: &str = r#"
+vec3 warmed(vec3 col, vec3 base, float g){
+  col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.15, g));
+  col = mix(col, base*vec3(0.98, 0.45, 0.24), cut(0.29, g));
+  col = mix(col, base*vec3(1.36, 0.80, 0.42), cut(0.46, g));
+  return mix(col, base*vec3(1.62, 1.16, 0.66), cut(0.68, g));
+}
 "#;
 
 /// Hard-edged shadows from the key light's depth map.
@@ -650,7 +681,7 @@ void main(){
 /// distance from the fire, and with height.
 pub fn boot_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
+        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}",
         r#"
 uniform float uPart; uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -736,10 +767,7 @@ void main(){
   vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.165, 0.150, 0.300), smoothstep(0.30, 0.34, ndl)*moon);
   float reach = clamp(1.32 - fd/5.0, 0.0, 1.0);
   float g = reach*(0.10 + 0.95*clamp(dot(n, L)*0.85 + 0.15, 0.0, 1.0))*uFire + 0.10*br + 0.012*n1 + bump*0.04 + 0.5*handLight(vW);
-  col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.15, g));
-  col = mix(col, base*vec3(0.98, 0.45, 0.24), cut(0.29, g));
-  col = mix(col, base*vec3(1.36, 0.80, 0.42), cut(0.46, g));
-  col = mix(col, base*vec3(1.62, 1.16, 0.66), cut(0.68, g));
+  col = warmed(col, base, g);
   col = mix(col, ink*mix(0.6, 1.0, cut(0.29, g)), line);
   col = mix(col, col*0.45 + yarn*mix(vec3(0.05, 0.045, 0.10), vec3(0.80, 0.46, 0.26), smoothstep(0.18, 0.50, g)), sew*0.9);
   // polish on the leather: the fire in it, and a sliver of moon
@@ -751,6 +779,141 @@ void main(){
   col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.60);
   float far = max(smoothstep(3.7, 8.6, length(vW.xz)), smoothstep(1.5, 3.2, vW.y));
   o = vec4(mix(col, NIGHT, far), 1.0); oG = vec4(0.0);
+}"#
+    )
+}
+
+/// The raccoon. uPart: 0 head, 1 body, 2 arm, 3 hand, 4 tail, 5 ear, 6 nose, 7 eyes, 8 whiskers. Every marking is
+/// drawn from the part's own coordinates, its edges torn along the lie of the fur. Past the firelight there is
+/// nothing left of it but its eyes.
+pub fn fur_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}",
+        r#"
+uniform float uPart; uniform sampler2D uPaint;
+uniform vec4 uEye;                             // how far open its left and right eyes are, and where they look
+uniform vec4 uMien;                            // eyes wide, cross (minus: pleading), mouth open
+uniform float uDim;                            // 1 out in the dark, where only the eyes show
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+const vec3 EYE = vec3(0.160, 0.030, 0.292);
+float seg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
+void main(){
+  vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCam - vW), L = uFirePos + vec3(0.0, 0.35, 0.0) - vW; float fd = length(L); L /= fd;
+  vec3 q = vec3(abs(vL.x), vL.yz);
+  // which way the hair lies: back from the nose, down the body, along a limb
+  vec3 h = q - vec3(0.0, -0.045, 0.10);
+  vec2 lay = uPart < 0.5 ? vec2(atan(length(h.xy), h.z)*0.55, atan(h.x, h.y)*1.15)
+           : uPart < 1.5 ? vec2(vL.y*0.55, atan(q.x, vL.z)*0.85)
+           : uPart < 4.5 && abs(uPart - 3.0) > 0.5 ? vec2(vL.z*0.95, vUv.y*(uPart > 3.5 ? 2.0 : 1.0)) : vUv*0.5;
+  vec3 paint = texture(uPaint, lay).rgb, fine = texture(uPaint, lay*vec2(2.0, 2.3) + 0.37).rgb;
+  float br = paint.r - 0.5, hr = fine.r - 0.5, torn = br*0.75 + hr*0.55;
+  float n1 = snoise(vL*4.0 + 2.0);
+  vec3 grey = mix(rgb(0x857d8c), rgb(0x9a92a0), cut(0.03, br)), slate = mix(rgb(0x59505f), rgb(0x675d6c), cut(0.03, br));
+  vec3 cream = mix(rgb(0xe3d5bd), rgb(0xf6ecd8), cut(-0.02, br)), sable = mix(rgb(0x2b212e), rgb(0x3d3040), cut(0.09, br));
+  vec3 base = grey, ink = rgb(0x1d0d14), em = vec3(0.0); float line = 0.0, shine = 0.0, hair_ = 1.0, own = 0.0;
+
+  if (uPart < 0.5) {
+    float ruff = step(0.5, vUv.x)*step(vUv.x, 1.5);
+    float j = torn*0.075;
+    // the mask: round each eye, then down and out across the cheek
+    float mask = min(length((q.xy - vec2(0.168, 0.016))*vec2(1.0, 1.22)) - 0.128, seg(q.xy, vec2(0.215, -0.030), vec2(0.420, -0.150)) - 0.076);
+    float front = q.z - (0.02 - 0.25*q.x);
+    base = mix(grey, slate, cut(0.0, 0.115 - q.x + j*1.4)*cut(0.10, q.y));                      // darker down the middle of the crown
+    base = mix(base, cream, cut(0.0, 0.066 - mask + j)*cut(0.0, front + j));                    // pale brows and cheeks
+    base = mix(base, cream, cut(-0.02, 0.10 - q.y - 0.9*(0.40 - q.x) + j)*cut(-0.10, front + j));
+    base = mix(base, mix(cream, grey, cut(0.60, vUv.y + torn*0.3)), ruff);
+    base = mix(base, cream, cut(0.0, q.z - 0.300 - 0.35*max(q.y + 0.02, 0.0) + j*0.5)*cut(0.0, -0.005 - q.y + 0.5*j));   // muzzle
+    base = mix(base, sable, cut(0.0, j - mask)*cut(0.0, front + 0.03 + j)*(1.0 - ruff));
+    base = mix(base, sable, ruff*cut(0.0, 0.034 - abs(vL.y + 0.150 + 0.35*(q.x - 0.40)) + j*0.6)*cut(0.36, q.x)*cut(vUv.y + torn*0.4, 0.55));
+    // a dark blaze from the brow to the nose
+    base = mix(base, sable, cut(0.0, 0.046 - 0.045*smoothstep(0.30, 0.50, q.z)*0.4 + 0.030*smoothstep(0.24, 0.08, q.z) - q.x + 0.35*j)*cut(-0.030, q.y)*cut(0.02, q.z)*step(vUv.x, 0.5));
+    // the lips, and the line up to the nose
+    float lip = q.y + 0.172 - 0.60*q.x*q.x - 0.020*cos(q.x*30.0)*smoothstep(0.10, 0.0, q.x), low = step(0.26, q.z)*step(n.y, 0.35);
+    float gape = uMien.z, maw = length((q.xy - vec2(0.0, -0.186 - 0.020*gape))/vec2(0.050 + 0.018*gape, 0.012 + 0.052*gape));
+    line = max(hair(lip, 0.0, 0.0050)*step(q.x, 0.125), hair(q.x, 0.0, 0.0040)*step(-0.160, q.y)*step(q.y, -0.100))*low;
+    if (gape > 0.05) {
+      float in_ = (1.0 - cut(1.0, maw))*low;
+      base = mix(base, mix(rgb(0x4a1420), rgb(0xd8705e), cut(0.0, -0.205 - 0.030*gape - q.y)), in_); hair_ *= 1.0 - in_;
+      line = max(line*(1.0 - in_), hair(maw, 1.0, 0.10)*low);
+    }
+    float pad = length(vec2(fract(q.y*26.0 + 0.5*step(0.5, fract(q.z*13.0))) - 0.5, fract(q.z*26.0) - 0.5));              // whisker spots
+    line = max(line, (1.0 - cut(0.17, pad))*step(0.36, q.z)*step(q.z, 0.49)*step(q.y, -0.105)*step(-0.165, q.y)*step(0.055, q.x)*0.7);
+  } else if (uPart < 1.5) {
+    float bib = 0.17 + 0.12*smoothstep(0.4, 1.0, vL.y) - q.x + torn*0.13;
+    base = mix(grey, slate, cut(0.0, -vL.z - 0.10 + torn*0.25));                                                    // darker down its back
+    base = mix(base, cream, cut(0.0, bib)*cut(0.05, vL.z)*0.9);
+    if (vUv.x > 2.5) base = mix(cream, grey, cut(0.62, vUv.y + torn*0.4));
+  } else if (uPart < 2.5) {
+    base = mix(grey, slate, cut(0.0, vL.z - 0.52 + torn*0.45));
+    base = mix(base, sable, cut(0.0, vL.z - 0.86 + torn*0.18));
+  } else if (uPart < 3.5) {
+    float claw = step(0.25, fract(vUv.x))*step(0.9, vUv.x);
+    base = mix(rgb(0x2c222f), rgb(0x43364a), cut(0.05, n1*0.4 + 0.3*n.y));
+    base = mix(base, rgb(0xcdbca6), claw); shine = 0.8; hair_ = 0.0;
+    if (vUv.x > 0.5 && claw < 0.5) line = hair(vUv.y, 0.38, 0.016)*0.5 + hair(vUv.y, 0.68, 0.016)*0.5;             // knuckles
+  } else if (uPart < 4.5) {
+    float ring = vL.z*5.6 + 0.30 + torn*0.42;
+    base = mix(cream*vec3(0.80, 0.76, 0.76), sable, cut(0.0, abs(fract(ring) - 0.5) - 0.24));
+    base = mix(base, sable, cut(0.86, vL.z + torn*0.08));
+  } else if (uPart < 5.5) {
+    float inside = step(5.0, vUv.x), u = vUv.x - 10.0*inside, rim = max(abs(u), vUv.y) + torn*0.16;
+    base = mix(grey, mix(rgb(0x4a3a47), rgb(0x5a4854), cut(0.0, br)), inside);
+    base = mix(base, slate, inside*cut(0.0, 0.35 - abs(u) + torn*0.5)*cut(vUv.y, 0.65));
+    base = mix(base, cream, cut(0.80 - 0.06*inside, rim)*cut(0.12, vUv.y));
+  } else if (uPart < 6.5) {
+    base = mix(rgb(0x140d16), rgb(0x2a1f2c), cut(0.25, n.y)); shine = 1.0; hair_ = 0.0;
+  } else if (uPart < 7.5) {
+    // a dark amber eye that nearly fills the socket; white shows round it when something frightens it
+    float side = sign(vUv.x), open = side > 0.0 ? uEye.x : uEye.y; vec2 e = vec2(vUv.x - 3.0*side, vUv.y), g = uEye.zw;
+    float wide = uMien.x, R = mix(0.86, 0.60, wide), r = length(e - g*(1.0 + 0.4*wide)), px = fwidth(e.x) + 1e-4;
+    base = rgb(0xfdf1dc);
+    vec3 iris = mix(rgb(0x7a3a12), rgb(0xd98a2a), cut(-0.10, g.y - e.y + 0.25*(r/R)));
+    base = mix(base, rgb(0x2a1418), 1.0 - smoothstep(R - px, R + px, r));
+    base = mix(base, iris, 1.0 - smoothstep(R*0.90 - px, R*0.90 + px, r));
+    float P = R*mix(0.62, 0.40, wide);
+    base = mix(base, rgb(0x160b12), 1.0 - smoothstep(P - px, P + px, r));
+    vec2 gl = e - g*0.6;
+    float big = 1.0 - smoothstep(0.215 - px, 0.215 + px, length(gl - vec2(-0.26, 0.34))), small = 1.0 - smoothstep(0.10 - px, 0.10 + px, length(gl - vec2(0.26, -0.24)));
+    base = mix(base, rgb(0xfffdf4), max(big, small));
+    // lids: the upper comes down, tipped by its mood; the lower rises a little to meet it
+    float cross_ = uMien.y, top = mix(-0.55, 1.12, open) - cross_*0.42*(0.35 - e.x*side), bot = mix(-0.45, -1.10, smoothstep(0.0, 0.75, open)) + 0.16*max(cross_, 0.0);
+    top -= 0.20*e.x*e.x*(1.0 - open);
+    float lid = max(e.y - top, bot + 0.25*e.x*e.x - e.y), shut = smoothstep(-px, px, lid);
+    own = 1.0 - shut;                                                      // the eye carries its own light
+    float lash = (1.0 - smoothstep(0.050 - px, 0.050 + px, abs(e.y - top)))*step(length(e), 0.99);
+    base = mix(base, sable, shut); line = max(lash, 0.0); hair_ = 0.0; shine = 0.0;
+  } else {
+    base = rgb(0xf3eadb); hair_ = 0.0;
+  }
+  // single hairs, drawn here and there with the lie of it
+  base = mix(base, base*0.66, cut(0.21, hr)*hair_*0.75);
+  base = mix(base, base*1.16, cut(0.23, -hr)*hair_*0.7);
+
+  float moon = walkShadow(vW, n)*castShadow(vW, n);
+  float ndl = dot(n, uKeyDir) + 0.12*torn;
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.175, 0.160, 0.310), smoothstep(0.30, 0.34, ndl)*moon);
+  float reach = clamp(1.36 - fd/4.6, 0.0, 1.0);
+  float g = reach*(0.12 + 0.95*clamp(dot(n, L)*0.85 + 0.17, 0.0, 1.0))*uFire + 0.10*torn + 0.5*handLight(vW);
+  col = warmed(col, base, g);
+  col = mix(col, base*mix(vec3(0.42, 0.34, 0.44), vec3(1.10, 0.86, 0.62), clamp(reach*1.15, 0.0, 1.0)), own);
+  col = mix(col, ink*mix(0.6, 1.0, cut(0.29, g)), line);
+  float sp = dot(n, normalize(L + v)) + 0.02*n1;
+  col = mix(col, rgb(0xffb765)*reach, cut(0.930, sp)*shine*0.55*uFire);
+  col = mix(col, rgb(0xffeac0)*reach, cut(0.980, sp)*shine*0.70);
+  float rim = cut(0.60, 1.0 - max(dot(n, v), 0.0) + 0.10*torn)*smoothstep(0.0, 0.5, dot(n.xz, L.xz))*(1.0 - own);
+  col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.65);
+  float far = max(smoothstep(2.95, 4.6, length(vW.xz)), uDim);
+  col = mix(col, NIGHT, far);
+  // eyes throw the firelight straight back
+  if (uPart > 6.5 && uPart < 7.5) {
+    vec2 e = vec2(vUv.x - 3.0*sign(vUv.x), vUv.y);
+    float disc_ = 1.0 - smoothstep(0.80, 0.90, length(e - uEye.zw*0.5)), k = own*smoothstep(0.35, 0.95, far);
+    vec3 glow = mix(rgb(0xe8c45a), rgb(0xf6ffd0), 1.0 - smoothstep(0.25, 0.70, length(e - uEye.zw*0.5)));
+    col = mix(col, glow, k*disc_); em = glow*k*disc_;
+  }
+  if (far > 0.93 && em.r < 0.02) discard;                 // the rest of it is lost in the dark
+  o = vec4(col, 1.0); oG = vec4(em*0.55, 0.0);
 }"#
     )
 }
@@ -842,15 +1005,15 @@ pub fn hull_vs() -> String {
     format!(
         "{HEAD}{DEFORM}{}",
         r#"
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
 uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
 out float vUp;
 void main(){
-  vec4 wp = uModel * vec4(deform(aPos) + (uDeform.x > 2.5 && uDeform.w > 0.5 ? uFlop*aUv.y : vec3(0.0)), 1.0); vUp = wp.y;
-  if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*aNrm), normalize(uSmear)));
+  vec3 p = aPos, n = aNrm; deform(p, n);
+  vec4 wp = uModel * vec4(p, 1.0); vUp = wp.y;
+  if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*n), normalize(uSmear)));
   vec4 clip = uProj * uView * wp;
-  vec2 d = (uProj * vec4(normalize(uNrmMV * turned(aPos, aNrm)), 0.0)).xy * uRes;
+  vec2 d = (uProj * vec4(normalize(uNrmMV * n), 0.0)).xy * uRes;
   float l = length(d);
   float pen = textureLod(uPaint, aPos.xz*0.83 + aPos.y*0.31 + floor(uTime*4.0)*0.37, 0.0).g;
   clip.xy += (l > 1e-5 ? d/l : vec2(0.0)) * uWidth*(0.40 + 1.2*pen) * 2.0 / uRes * clip.w;
@@ -873,8 +1036,8 @@ pub fn depth_vs() -> String {
     format!(
         "{HEAD}{DEFORM}{}",
         r#"
-layout(location=0) in vec3 aPos; uniform mat4 uModel; uniform mat4 uViewProj;
-void main(){ gl_Position = uViewProj*uModel*vec4(uDeform.x > 2.5 ? deform(aPos) : aPos, 1.0); }"#
+uniform mat4 uModel; uniform mat4 uViewProj;
+void main(){ vec3 p = aPos, n = aNrm; if (uDeform.x > 2.5) deform(p, n); gl_Position = uViewProj*uModel*vec4(p, 1.0); }"#
     )
 }
 

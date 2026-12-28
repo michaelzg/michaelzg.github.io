@@ -193,7 +193,7 @@ export class App {
         }
     }
     /**
-     * Testing aid: send the hiker past now, to the right (1) or the left (-1).
+     * Testing aid: send the hiker past now, to the right (1) or the left (-1), or the raccoon (0).
      * @param {number} dir
      */
     debug_visit(dir) {
@@ -258,6 +258,13 @@ export class App {
         return this;
     }
     /**
+     * Start the dice somewhere new, so no two evenings go the same way.
+     * @param {number} n
+     */
+    seed(n) {
+        wasm.app_seed(this.__wbg_ptr, n);
+    }
+    /**
      * @param {number} dt
      */
     frame(dt) {
@@ -277,6 +284,29 @@ export class App {
      */
     resize(w, h, css_w, css_h) {
         wasm.app_resize(this.__wbg_ptr, w, h, css_w, css_h);
+    }
+    /**
+     * Who has been sent for and hasn't come yet, or -1.
+     * @returns {number}
+     */
+    expected() {
+        const ret = wasm.app_expected(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Who is here now, by the same numbers, or -1.
+     * @returns {number}
+     */
+    on_stage() {
+        const ret = wasm.app_on_stage(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * Send for a visitor (0 the hiker, 1 the raccoon). They come at once, or as soon as the fire is free.
+     * @param {number} kind
+     */
+    send_for(kind) {
+        wasm.app_send_for(this.__wbg_ptr, kind);
     }
 }
 

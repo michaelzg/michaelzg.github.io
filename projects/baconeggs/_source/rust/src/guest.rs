@@ -1,0 +1,143 @@
+//! Whoever turns up at the fire. Each kind of visit lives in a file of its own; this is what they have in common.
+
+use glam::{Quat, Vec2, Vec3};
+
+use crate::face::Mood;
+use crate::hiker::Visit;
+use crate::smooth;
+use crate::thief::Raid;
+
+/// Height of the bare earth (GROUND in campfire.py).
+pub const GROUND: f32 = -0.67;
+
+/// Something that just happened, for the scene to react to.
+pub enum Cue {
+    /// A boot came down: where its sole is, which way it points, how hard it hit, and which foot (-1 mirrored).
+    Step { at: Vec3, along: Vec3, weight: f32, side: f32 },
+    /// A boot pushed off.
+    Push { at: Vec3, along: Vec3 },
+    /// Toe against stone.
+    Kick { at: Vec3, along: Vec3 },
+    /// Something knocked on the ground.
+    Knock { at: Vec3, weight: f32 },
+    /// Small feet, pattering.
+    Patter { at: Vec3, along: Vec3, weight: f32 },
+    /// Hot fat jumped.
+    Splash { at: Vec3, n: usize },
+    /// The skillet was jogged.
+    Jolt { weight: f32 },
+    /// Fire ran along something, from one end to the other.
+    Scorch { from: Vec3, to: Vec3 },
+}
+
+/// The hand that puts things right: where it is, how far the arm is out, how closed the fingers are, and what the
+/// middle of the arm has to go round, if anything.
+pub struct Hand {
+    pub at: Vec3,
+    pub ext: f32,
+    pub grip: f32,
+    pub via: Option<Vec3>,
+}
+
+pub enum Look {
+    You,
+    At(Vec3),
+}
+
+/// Where a rasher is while somebody has hold of it: middle, turn, stretch, and how far it sags and droops.
+pub struct Slice {
+    pub at: Vec3,
+    pub rot: Quat,
+    pub size: Vec3,
+    pub sag: Vec2,
+}
+
+/// Values at given times, eased from each to the next.
+pub fn keys(k: &[(f32, f32)], u: f32) -> f32 {
+    let i = k.iter().rposition(|&(t, _)| u >= t).unwrap_or(0).min(k.len() - 2);
+    let ((a, x), (b, y)) = (k[i], k[i + 1]);
+    x + (y - x) * smooth(a, b, u)
+}
+
+pub enum Guest {
+    Hiker(Visit),
+    Thief(Raid),
+}
+
+/// How many kinds there are, in the order the page numbers its buttons.
+pub const KINDS: usize = 2;
+
+macro_rules! each {
+    ($me:expr, $v:ident => $do:expr) => {
+        match $me {
+            Guest::Hiker($v) => $do,
+            Guest::Thief($v) => $do,
+        }
+    };
+}
+
+impl Guest {
+    pub fn kind(&self) -> usize {
+        match self {
+            Guest::Hiker(_) => 0,
+            Guest::Thief(_) => 1,
+        }
+    }
+
+    /// Move on by dt, and list what happened on the way.
+    pub fn step(&mut self, dt: f32) -> Vec<Cue> {
+        each!(self, v => v.step(dt))
+    }
+
+    pub fn time(&self) -> f32 {
+        each!(self, v => v.t)
+    }
+
+    pub fn over(&self) -> bool {
+        each!(self, v => v.over())
+    }
+
+    /// What the fire makes of it, and where he looks.
+    pub fn mind(&self) -> (Mood, Look) {
+        each!(self, v => v.mind())
+    }
+
+    /// How far he turns toward the action, -1 left to 1 right.
+    pub fn turn(&self) -> f32 {
+        each!(self, v => v.turn())
+    }
+
+    /// 0 to 1: how much the camera has stepped back to take it all in.
+    pub fn wide(&self) -> f32 {
+        each!(self, v => v.wide())
+    }
+
+    /// The side it happens on, 1 for the right.
+    pub fn side(&self) -> f32 {
+        match self {
+            Guest::Hiker(v) => v.dir,
+            Guest::Thief(_) => -1.0,
+        }
+    }
+
+    /// The fire's hand, given where it rests at his side.
+    pub fn hand(&self, side: Vec3) -> Option<Hand> {
+        each!(self, v => v.hand(side))
+    }
+
+    /// What the hand is going for.
+    pub fn prize(&self) -> Vec3 {
+        match self {
+            Guest::Hiker(v) => v.stone().0,
+            Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
+        }
+    }
+
+    pub fn hiker(&self) -> Option<&Visit> {
+        if let Guest::Hiker(v) = self { Some(v) } else { None }
+    }
+
+    pub fn thief(&self) -> Option<&Raid> {
+        if let Guest::Thief(v) = self { Some(v) } else { None }
+    }
+}
