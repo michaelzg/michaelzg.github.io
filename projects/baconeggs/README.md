@@ -61,6 +61,9 @@ Prerequisites:
 From this folder:
 
 ```bash
+# check the food, visitor and render-size regressions without a browser
+(cd _source/rust && cargo test --locked)
+
 # rebuild the wasm after editing _source/rust
 (cd _source/rust && cargo build --release --target wasm32-unknown-unknown)
 wasm-bindgen --target web --no-typescript --out-dir pkg _source/rust/target/wasm32-unknown-unknown/release/hearth.wasm

@@ -1283,7 +1283,7 @@ pub fn points_vs() -> String {
         r#"
 layout(location=0) in vec4 aA; layout(location=1) in vec4 aB;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj;
-uniform float uTime; uniform float uScale; uniform float uMode; uniform float uBurst; uniform float uHide; uniform vec3 uBurstOff;
+uniform float uTime; uniform float uScale; uniform float uMode; uniform float uBurst; uniform float uHide;
 out float vLife; out float vAlpha; out float vSpin;
 void main(){
   vec3 p; float life = 0.0; float size = 0.0; vAlpha = 1.0; vSpin = aB.z;
@@ -1304,7 +1304,7 @@ void main(){
     float age = uTime - uBurst;
     life = clamp(age/(0.7 + aB.x*1.5), 0.0, 1.0);
     vec3 v = vec3(cos(aB.z)*aB.y*0.55, 2.1 + aB.y*0.8, sin(aB.z)*aB.y*0.45);
-    p = aA.xyz + uBurstOff + v*age + vec3(0.0, -2.3, 0.0)*age*age*0.5;
+    p = aA.xyz + v*age + vec3(0.0, -2.3, 0.0)*age*age*0.5;
     size = (age >= 0.0 && age < 2.5) ? 0.090*(1.0 - life) : 0.0;
     vSpin = aB.z + life*4.0;
   } else {

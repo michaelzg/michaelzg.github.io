@@ -13,6 +13,9 @@ mod light;
 mod shaders;
 mod thief;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -64,6 +67,16 @@ struct Node {
     s: Vec3,
     mesh: Option<usize>,
     world: Mat4,
+    /// A flying piece's motion trail, inherited by its yolk.
+    smear: Vec3,
+}
+
+impl Node {
+    fn visible_mesh(&self) -> Option<usize> {
+        // Food is hidden by a uniform zero scale. Check the world transform so
+        // children of a hidden egg also skip the draw and the matrix inverse.
+        if self.world.x_axis == Vec4::ZERO { None } else { self.mesh }
+    }
 }
 
 /// Which shader paints a mesh. Bacon and egg white carry the seed that makes each piece its own.
@@ -170,6 +183,12 @@ struct Food {
 }
 
 impl Food {
+    /// A rasher put back by the spirit after launch wasn't in the pan for
+    /// that toss. It mustn't join a flight halfway through.
+    fn toss_progress(&self, now: f32, launched: f32) -> f32 {
+        if self.land_t > launched { -1.0 } else { (now - launched - self.delay) / self.dur }
+    }
+
     fn new(node: usize, is_egg: bool) -> Food {
         Food {
             node,
@@ -340,6 +359,24 @@ struct FacePlane {
     aim: Vec2,
 }
 
+/// The pixel budget can hold the buffer size steady even when a CSS resize
+/// changes the resolution at which the fire is marched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RenderSize {
+    w: i32,
+    h: i32,
+    fire_scale: f32,
+}
+
+impl RenderSize {
+    fn new(w: i32, h: i32, css_w: f32) -> Self {
+        let (w, h) = (w.max(1), h.max(1));
+        let scale: f32 = if w as f32 / css_w >= 1.5 { 0.5 } else { 0.75 };
+        let fire_scale = scale.min((700_000.0 / (w as f32 * h as f32)).sqrt());
+        Self { w, h, fire_scale }
+    }
+}
+
 struct Targets {
     msaa: Msaa,
     depth: WebGlTexture,
@@ -362,7 +399,6 @@ pub struct App {
     nodes: Vec<Node>,
     order: Vec<usize>,
     meshes: Vec<Vec<Prim>>,
-    names: HashMap<String, usize>,
     quad: Mesh,
     empty: WebGlVertexArrayObject,
     embers: Option<Mesh>,
@@ -373,7 +409,8 @@ pub struct App {
     fire_box_wide: Mesh,
     noise: WebGlTexture,
     plumes: Vec<Plume>,
-    food: Vec<Food>,
+    /// Oil and yolk uniforms use this order: three rashers, then three eggs.
+    food: [Food; 6],
     strips: [Vec4; 3],
     strip_hl: Vec3,
     strip_hw: Vec3,
@@ -387,8 +424,7 @@ pub struct App {
     logs: [Vec4; 2],
     log_r: Vec2,
     // framebuffer
-    w: i32,
-    h: i32,
+    size: RenderSize,
     css_w: f32,
     css_h: f32,
     hdr: bool,
@@ -422,7 +458,6 @@ pub struct App {
     mumble_t: f32,
     next_mumble: f32,
     mumble_phase: f32,
-    poke_t: f32,
     saute_t: f32,
     burst_at: f32,
     expr: Expr,
@@ -433,7 +468,7 @@ pub struct App {
     dart_side: f32,
     spin: f32,
     face_off: Vec2,
-    after_flip: Vec<(Mood, f32)>,
+    after_flip: Option<(Mood, f32)>,
     toss_dur: f32,
     toss_lift: f32,
     toss_tilt: f32,
@@ -450,7 +485,6 @@ pub struct App {
     lean: Vec3,
     shells: Vec<Mat4>,
     shell_mesh: Option<usize>,
-    burst_offset: Vec3,
     last_reaction: Mood,
     forced_drops: usize,
     dizzy_amt: f32,
@@ -468,16 +502,14 @@ pub struct App {
     boost: f32,
     flicker: f32,
     light: light::Light,
-    /// The camera and size the fire was last drawn with, how many frames there have been, and the last one's length.
-    seen: Option<(Vec3, Vec3, i32, i32)>,
+    /// Previous camera position and target for mixing consecutive fire frames.
+    seen: Option<(Vec3, Vec3)>,
     frames: u32,
     dt: f32,
     /// How high the fire is reaching just now.
     gust: f32,
     /// How hard the skillet just came down, 1 fading to 0.
     bang: f32,
-    /// Trail of each flying piece of food, in world units.
-    smears: HashMap<usize, Vec3>,
     i_pan: usize,
     i_root: usize,
     i_body: usize,
@@ -522,7 +554,8 @@ fn free_targets(gl: &GL, rt: &Targets) {
     }
 }
 
-fn build_targets(gl: &GL, w: i32, h: i32, fs: f32, samples: i32, hdr: bool) -> Result<Targets, String> {
+fn build_targets(gl: &GL, size: RenderSize, samples: i32, hdr: bool) -> Result<Targets, String> {
+    let RenderSize { w, h, fire_scale } = size;
     let scene = Target::new(gl, w, h, hdr)?;
     let glow = match Target::new(gl, w, h, false) {
         Ok(t) => t,
@@ -569,7 +602,7 @@ fn build_targets(gl: &GL, w: i32, h: i32, fs: f32, samples: i32, hdr: bool) -> R
         }
     };
     let specs = [
-        ((w as f32 * fs).ceil() as i32, (h as f32 * fs).ceil() as i32, hdr),
+        ((w as f32 * fire_scale).ceil() as i32, (h as f32 * fire_scale).ceil() as i32, hdr),
         ((w / 2).max(1), (h / 2).max(1), hdr),
         ((w / 2).max(1), (h / 2).max(1), hdr),
         ((w / 4).max(1), (h / 4).max(1), hdr),
@@ -608,7 +641,6 @@ fn build_targets(gl: &GL, w: i32, h: i32, fs: f32, samples: i32, hdr: bool) -> R
 }
 
 /// Box the flame volume is ray-marched inside (world space).
-
 fn box_mesh(gl: &GL, lo: Vec3, hi: Vec3) -> Mesh {
     let pos: Vec<f32> = (0..8u32)
         .flat_map(|i| {
@@ -708,7 +740,7 @@ impl App {
         let mut names = HashMap::new();
         let mut nodes: Vec<Node> = Vec::new();
         for (i, n) in asset.nodes.iter().enumerate() {
-            names.insert(n.name.clone(), i);
+            names.insert(n.name.as_str(), i);
             nodes.push(Node {
                 parent: n.parent,
                 bt: n.t,
@@ -719,6 +751,7 @@ impl App {
                 s: n.s,
                 mesh: n.mesh,
                 world: Mat4::IDENTITY,
+                smear: Vec3::ZERO,
             });
         }
         let get = |n: &str| names.get(n).copied().ok_or_else(|| err(format!("missing node {n}")));
@@ -749,7 +782,6 @@ impl App {
             nodes,
             order: asset.order.clone(),
             meshes,
-            names,
             quad,
             empty,
             embers: None,
@@ -760,7 +792,14 @@ impl App {
             fire_box_wide,
             noise,
             plumes: Vec::new(),
-            food: Vec::new(),
+            food: [
+                Food::new(get("Bacon1")?, false),
+                Food::new(get("Bacon2")?, false),
+                Food::new(get("Bacon3")?, false),
+                Food::new(get("Egg1")?, true),
+                Food::new(get("Egg2")?, true),
+                Food::new(get("Egg3")?, true),
+            ],
             strips: [Vec4::ZERO; 3],
             strip_hl: Vec3::ZERO,
             strip_hw: Vec3::ZERO,
@@ -771,8 +810,7 @@ impl App {
             pan_v: Vec3::ZERO,
             logs: [Vec4::ZERO; 2],
             log_r: Vec2::ZERO,
-            w: 1,
-            h: 1,
+            size: RenderSize::new(1, 1, 1.0),
             css_w: 1.0,
             css_h: 1.0,
             hdr,
@@ -804,7 +842,6 @@ impl App {
             mumble_t: -99.0,
             next_mumble: 4.0,
             mumble_phase: 0.0,
-            poke_t: -99.0,
             saute_t: -99.0,
             burst_at: -99.0,
             expr: Expr::REST,
@@ -815,7 +852,7 @@ impl App {
             dart_side: 1.0,
             spin: 0.0,
             face_off: Vec2::ZERO,
-            after_flip: Vec::new(),
+            after_flip: None,
             toss_dur: 1.35,
             toss_lift: 0.24,
             toss_tilt: 0.24,
@@ -832,7 +869,6 @@ impl App {
             lean: Vec3::ZERO,
             shells: Vec::new(),
             shell_mesh,
-            burst_offset: Vec3::ZERO,
             last_reaction: Mood::Content,
             forced_drops: 0,
             dizzy_amt: 0.0,
@@ -852,7 +888,6 @@ impl App {
             dt: 0.0,
             gust: 1.0,
             bang: 0.0,
-            smears: HashMap::new(),
             i_pan,
             i_root,
             i_body,
@@ -868,11 +903,10 @@ impl App {
             prints: Vec::new(),
             quake: (-99.0, 0.0),
             flop: [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 2],
-            loose: [0; 2],
+            loose: [get("Stone8")?, get("Stone5")?],
             shapes: HashMap::new(),
         };
         // the two stones that get kicked stand a little clear of the others
-        app.loose = [app.node("Stone8"), app.node("Stone5")];
         for (i, at) in app.loose.into_iter().zip([Vec3::new(-1.97, -0.615, -1.47), Vec3::new(1.95, -0.605, -1.50)]) {
             app.nodes[i].bt = at;
             app.nodes[i].t = at;
@@ -880,30 +914,27 @@ impl App {
             app.shapes.insert(i, shape);
         }
         app.update_world();
-        app.build_effects(&asset);
+        app.build_effects(&asset, get)?;
         Ok(app)
     }
 
     pub fn resize(&mut self, w: i32, h: i32, css_w: f32, css_h: f32) {
         self.css_w = css_w.max(1.0);
         self.css_h = css_h.max(1.0);
-        let (w, h) = (w.max(1), h.max(1));
         if self.gl.is_context_lost() {
             self.rt = None;
             return;
         }
-        if self.w == w && self.h == h && self.rt.is_some() { return; }
-        self.w = w;
-        self.h = h;
-        let aspect = self.w as f32 / self.h as f32;
+        let size = RenderSize::new(w, h, self.css_w);
+        if self.size == size && self.rt.is_some() { return; }
+        self.size = size;
+        self.seen = None;
+        let aspect = size.w as f32 / size.h as f32;
         let base = 32f32.to_radians();
         self.fov = if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) };
         if let Some(rt) = self.rt.take() {
             free_targets(&self.gl, &rt);
         }
-        let (w, h) = (self.w, self.h);
-        // fire is soft: about one sample to each CSS pixel is plenty
-        let fs = self.fire_scale();
         let mut attempts = Vec::with_capacity(3);
         attempts.push((self.samples, self.hdr));
         if self.hdr {
@@ -913,7 +944,7 @@ impl App {
             attempts.push((0, false));
         }
         for (samples, hdr) in attempts {
-            if let Ok(rt) = build_targets(&self.gl, w, h, fs, samples, hdr) {
+            if let Ok(rt) = build_targets(&self.gl, size, samples, hdr) {
                 self.samples = samples;
                 self.hdr = hdr;
                 self.rt = Some(rt);
@@ -983,7 +1014,9 @@ impl App {
             let uv: Vec<f32> = pr.uv.as_ref().map_or_else(|| vec![0.0; pr.pos.len() * 2], |u| u.iter().flatten().copied().collect());
             let mut idx = pr.idx.clone();
             if mirror {
-                idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+                for triangle in idx.as_chunks_mut::<3>().0 {
+                    triangle.swap(1, 2);
+                }
             }
             let part = match pr.material.as_str() {
                 "M_Leather" | "M_FurHead" => 0.0,
@@ -1099,7 +1132,7 @@ impl App {
     pub fn debug_mood(&mut self, k: usize) {
         self.set_mood(Mood::ALL[k % Mood::ALL.len()]);
         self.next_expr = self.clock + 1e6;
-        self.after_flip.clear();
+        self.after_flip = None;
     }
 
     pub fn wheel(&mut self, dy: f32) {
@@ -1116,12 +1149,6 @@ impl App {
 }
 
 impl App {
-    /// Size of the fire's own picture against the canvas.
-    fn fire_scale(&self) -> f32 {
-        let s: f32 = if self.w as f32 / self.css_w >= 1.5 { 0.5 } else { 0.75 };
-        s.min((700_000.0 / (self.w * self.h) as f32).sqrt())
-    }
-
     fn pinch_dist(&self) -> f32 {
         if self.pointers.len() < 2 {
             return 0.0;
@@ -1149,11 +1176,9 @@ impl App {
             v.startle();
         }
         self.saute_t = t;
-        self.poke_t = t;
         self.burst_at = self.time;
-        self.burst_offset = Vec3::ZERO;
         let across = self.face.r;
-        let xs: Vec<f32> = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.truncate().dot(across)).collect();
+        let xs = self.food.each_ref().map(|f| self.nodes[f.node].world.w_axis.truncate().dot(across));
         let rng = &mut self.rng;
         self.toss_dur = rng.range(1.2, 1.5);
         self.toss_lift = rng.range(0.17, 0.3);
@@ -1216,13 +1241,13 @@ impl App {
             let reaction = choices[(self.rng.next() * choices.len() as f32) as usize % choices.len()];
             self.last_reaction = reaction;
             let stay = if reaction == Mood::Ouch { self.rng.range(1.3, 1.8) } else { self.rng.range(2.6, 3.8) };
-            self.after_flip = vec![(reaction, stay)];
+            self.after_flip = Some((reaction, stay));
         } else {
             self.snack_on = true;
             self.chomp_t = -99.0;
             self.chew_until = f32::MAX;
             self.gulp_fired = false;
-            self.after_flip.clear();
+            self.after_flip = None;
             self.next_expr = t + 99.0;
         }
     }
@@ -1408,10 +1433,6 @@ impl App {
         self.expr_goal = Expr::of(mood, s, &mut self.rng);
     }
 
-    fn node(&self, n: &str) -> usize {
-        self.names[n]
-    }
-
     fn local(&self, i: usize) -> Mat4 {
         let n = &self.nodes[i];
         Mat4::from_scale_rotation_translation(n.s, n.r, n.t)
@@ -1429,7 +1450,7 @@ impl App {
     }
 
     /// Flames, steam, sparks, beads and the foam map — all laid out once from the loaded scene.
-    fn build_effects(&mut self, asset: &assets::Asset) {
+    fn build_effects(&mut self, asset: &assets::Asset, get: impl Fn(&str) -> Result<usize, JsValue>) -> Result<(), JsValue> {
         let pan_inv = self.nodes[self.i_pan].world.inverse();
         let mut rng = Rng(0x2545F491);
 
@@ -1442,20 +1463,13 @@ impl App {
             self.plumes.push(Plume { pos: Vec3::new(x, 1.02, z), w, h, seed: i as f32 * 1.7 + 0.3 });
         }
 
-        // sauté: everything that flips (three rashers, three eggs)
-        for n in ["Bacon1", "Bacon2", "Bacon3", "Egg1", "Egg2", "Egg3"] {
-            let node = self.node(n);
-            self.food.push(Food::new(node, n.starts_with("Egg")));
-        }
-        let _ = &mut rng;
-
         // bacon strips as boxes in the oil disc's space (for foam hugging the bacon), bead spots on top of them
-        let oil_inv = self.nodes[self.node("PanOil")].world.inverse();
+        let oil_inv = self.nodes[get("PanOil")?].world.inverse();
         let mut beads_a = Vec::new();
         let mut beads_b = Vec::new();
-        for (k, n) in ["Bacon1", "Bacon2", "Bacon3"].iter().enumerate() {
-            let bi = self.node(n);
-            self.bacon_phase.insert(bi, [0.4, 1.9, 3.3][k]);
+        for (k, phase) in [0.4, 1.9, 3.3].into_iter().enumerate() {
+            let bi = self.food[k].node;
+            self.bacon_phase.insert(bi, phase);
             let to_oil = oil_inv * self.nodes[bi].world;
             let c = to_oil.transform_point3(Vec3::ZERO);
             let d = to_oil.transform_vector3(Vec3::X);
@@ -1481,14 +1495,14 @@ impl App {
         }
         self.beads = Some(points_mesh(&self.gl, &beads_a, &beads_b));
         for k in 0..3 {
-            let (e, y) = (self.node(&format!("Egg{}", k + 1)), self.node(&format!("Egg{}_Yolk", k + 1)));
+            let (e, y) = (self.food[3 + k].node, get(&format!("Egg{}_Yolk", k + 1))?);
             let reach = |i: usize| self.nodes[i].mesh.map_or(0.3, |m| self.meshes[m][0].half.x.min(self.meshes[m][0].half.z));
             let c = oil_inv.transform_point3(self.nodes[e].world.w_axis.truncate());
             self.eggs[k] = Vec4::new(c.x, c.z, reach(e) * 0.97, 0.0);
             self.yolks[k] = Vec3::new(self.nodes[y].bt.x, self.nodes[y].bt.z, reach(y));
         }
         for k in 0..2 {
-            let i = self.node(&format!("Log{}", k + 1));
+            let i = get(&format!("Log{}", k + 1))?;
             let half = self.nodes[i].mesh.map_or(Vec3::ONE, |m| self.meshes[m][0].half);
             let (a, b) = (self.nodes[i].world.transform_point3(-Vec3::X * half.x), self.nodes[i].world.transform_point3(Vec3::X * half.x));
             self.logs[k] = Vec4::new(a.x, a.z, b.x, b.z);
@@ -1526,20 +1540,21 @@ impl App {
             b.extend_from_slice(&[rng.next(), rng.range(0.5, 2.8), rng.range(0.0, TAU), 0.0]);
         }
         self.burst = Some(points_mesh(&self.gl, &a, &b));
+        Ok(())
     }
 
-    /// Coast the camera to rest.
     /// The lens steps back while something is going on, so there's room to see it.
     fn framing(&self) -> (Vec3, f32) {
         let Some(v) = &self.visit else { return (self.target, self.radius) };
         let k = v.wide();
-        let tall = 1.0 - smooth(0.75, 1.25, self.w as f32 / self.h as f32);
+        let tall = 1.0 - smooth(0.75, 1.25, self.size.w as f32 / self.size.h as f32);
         let right = Vec3::new(self.theta.cos(), 0.0, -self.theta.sin());
         // toward the stone, whichever side of him that is from here
         let side = right.dot(Vec3::X * v.side());
         (self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k, self.radius * (1.0 + k * (0.17 + 0.27 * tall)))
     }
 
+    /// Coast the camera to rest.
     fn orbit(&mut self, dt: f32) {
         let damp = 1.0 - (1.0f32 - 0.12).powf(dt * 60.0);
         if self.d_theta.abs() + self.d_phi.abs() < 1e-4 {
@@ -1564,9 +1579,9 @@ impl App {
         self.head += away * (1.0 - (-3.2 * dt).exp());
         self.head = self.head.clamp(self.theta - 0.55, self.theta + 0.55);
 
-        // poke: flare
-        let pk = t - self.poke_t;
-        self.flare = if (0.0..1.6).contains(&pk) { (pk / 1.6 * PI).sin() * (1.0 - pk / 1.6 * 0.4) } else { 0.0 };
+        // The tap starts the flare and the toss together.
+        let tf = t - self.saute_t;
+        self.flare = if (0.0..1.6).contains(&tf) { (tf / 1.6 * PI).sin() * (1.0 - tf / 1.6 * 0.4) } else { 0.0 };
 
         // snack choreography that drives the body: CHOMP, big chews, a gulp
         let ct = t - self.chomp_t;
@@ -1679,7 +1694,7 @@ impl App {
             if t - self.saute_t > self.toss_dur {
                 let (mood, at) = v.mind();
                 look = Some(at);
-                self.after_flip.clear();
+                self.after_flip = None;
                 self.next_expr = t + 0.6;
                 if mood != self.mood {
                     self.set_mood(mood);
@@ -1687,7 +1702,7 @@ impl App {
             }
         }
         if t > self.next_expr && !self.snack_on && !self.refill_on {
-            let (kind, dur) = match self.after_flip.pop() {
+            let (kind, dur) = match self.after_flip.take() {
                 Some(next) => next,
                 None => {
                     let r = self.rng.next();
@@ -1776,7 +1791,6 @@ impl App {
         self.flicker = 1.0 + 0.55 * (self.gust - 1.0) + 0.055 * wander(14.9, 4.1) + 0.035 * wander(31.0, 9.7) + 0.5 * self.flare;
 
         // ---- sauté toss (every flip rolls its own strength, timing and item flights)
-        let tf = t - self.saute_t;
         let su = tf / self.toss_dur;
         self.tossing = (0.0..1.0).contains(&su);
         let hit = tf - self.toss_dur * 0.85;
@@ -1816,12 +1830,12 @@ impl App {
             let push = (v - self.pan_v).clamp_length_max(6.0);
             self.pan_v = v;
             let on = self.nodes[self.i_pan].r * Vec3::X;
-            for k in 0..3 {
-                let (x, vel) = self.wob[k];
+            for (k, spring) in self.wob.iter_mut().enumerate() {
+                let (x, vel) = *spring;
                 let idle = Vec2::new((tt * 5.1 + k as f32 * 2.0).sin(), (tt * 4.3 + k as f32).cos()) * 0.10;
                 let kick = Vec2::new(push.x + on.y * 1.2, push.z + push.y * 0.35 * if k == 1 { -1.0 } else { 1.0 }) * -0.16;
                 let vel = (vel + kick + (idle - x * 260.0) * dt) * (-5.5 * dt).exp();
-                self.wob[k] = ((x + vel * dt).clamp_length_max(0.055), vel);
+                *spring = ((x + vel * dt).clamp_length_max(0.055), vel);
             }
         }
         let pan_r = self.nodes[pan].r;
@@ -1838,7 +1852,7 @@ impl App {
             let f = self.food[k];
             let ni = f.node;
             let (bt, br, bs) = (self.nodes[ni].bt, self.nodes[ni].br, self.nodes[ni].bs);
-            let kk = if tf >= 0.0 { (tf - f.delay) / f.dur } else { -1.0 };
+            let kk = f.toss_progress(t, self.saute_t);
             let mut world: Option<(Vec3, Quat, Vec3)> = None;
             match f.state {
                 FState::Eaten => {
@@ -1987,7 +2001,7 @@ impl App {
             }
             self.set_mood(Mood::Surprised);
             self.next_expr = t + 99.0;
-            self.after_flip.clear();
+            self.after_flip = None;
         }
         if self.refill_on
             && self.food.iter().all(|f| f.state == FState::Pan)
@@ -1997,18 +2011,24 @@ impl App {
             self.set_mood(Mood::Happy);
             self.next_expr = t + 1.8;
         }
-        let before: Vec<Vec3> = self.food.iter().map(|f| self.nodes[f.node].world.w_axis.truncate()).collect();
+        let before = self.food.each_ref().map(|f| self.nodes[f.node].world.w_axis.truncate());
         self.update_world();
-        self.smears.clear();
         for (f, p0) in self.food.iter().zip(before) {
             let flying = match f.state {
                 FState::Falling => true,
-                FState::Pan => f.drop || (tf > f.delay && tf < f.delay + f.dur),
+                FState::Pan => {
+                    let progress = f.toss_progress(t, self.saute_t);
+                    f.drop || (progress > 0.0 && progress < 1.0)
+                }
                 _ => false,
             };
-            let trail = (self.nodes[f.node].world.w_axis.truncate() - p0) * (0.8 / 24.0 / dt);
-            if flying && self.nodes[f.node].s != Vec3::ZERO && (0.03..0.6).contains(&trail.length()) {
-                self.smears.insert(f.node, trail.clamp_length_max(if f.is_egg { 0.055 } else { 0.13 }));
+            let node = &mut self.nodes[f.node];
+            node.smear = Vec3::ZERO;
+            if flying && node.s != Vec3::ZERO {
+                let trail = (node.world.w_axis.truncate() - p0) * (0.8 / 24.0 / dt);
+                if (0.03..0.6).contains(&trail.length()) {
+                    node.smear = trail.clamp_length_max(if f.is_egg { 0.055 } else { 0.13 });
+                }
             }
         }
         self.place_face();
@@ -2182,8 +2202,8 @@ impl App {
 
     /// The smear on a node: its own, or the one of the egg white its yolk rides on.
     fn smear(&self, ni: usize) -> Vec3 {
-        let up = self.nodes[ni].parent.and_then(|p| self.smears.get(&p));
-        self.smears.get(&ni).or(up).copied().unwrap_or(Vec3::ZERO)
+        let n = &self.nodes[ni];
+        if n.smear != Vec3::ZERO { n.smear } else { n.parent.map_or(Vec3::ZERO, |p| self.nodes[p].smear) }
     }
 
     fn camera(&self) -> (Mat4, Mat4, Vec3) {
@@ -2191,12 +2211,13 @@ impl App {
         let eye = target
             + radius * Vec3::new(self.phi.sin() * self.theta.sin(), self.phi.cos(), self.phi.sin() * self.theta.cos());
         let view = Mat4::look_at_rh(eye, target, Vec3::Y);
-        let proj = Mat4::perspective_rh_gl(self.fov, self.w as f32 / self.h as f32, NEAR_FAR.x, NEAR_FAR.y);
+        let proj = Mat4::perspective_rh_gl(self.fov, self.size.w as f32 / self.size.h as f32, NEAR_FAR.x, NEAR_FAR.y);
         (view, proj, eye)
     }
 
-    fn lights(&self, u: &gfx::U, cam: Vec3) {
-        u.i("uShadow", 4)
+    fn lights(&self, u: &gfx::U, cam: Vec3, vp: &Mat4, walk: Option<&Mat4>) {
+        u.m4("uViewProj", vp)
+            .i("uShadow", 4)
             .i("uPaint", 5)
             .m4("uShadowM", &light::shadow_matrix())
             .v3("uKeyDir", key_dir())
@@ -2205,66 +2226,44 @@ impl App {
             .f("uTime", self.time)
             .v4("uHand", self.hand_light)
             .i("uShadow2", 6)
-            .m4("uShadowM2", &light::walk_matrix(self.walk_mid()))
-            .f("uWalk", if self.walking() { 1.0 } else { 0.0 })
+            .f("uWalk", if walk.is_some() { 1.0 } else { 0.0 })
             .v3("uCam", cam);
-    }
-
-    /// Whether there is anybody to draw.
-    fn walking(&self) -> bool {
-        self.visitors.is_some() && self.visit.as_ref().is_some_and(|v| v.hiker().is_none_or(|v| v.walking()))
-    }
-
-    /// The middle of the passer-by's shadow map.
-    fn walk_mid(&self) -> Vec3 {
-        match &self.visit {
-            Some(Guest::Hiker(v)) => {
-                let [a, b] = v.feet().map(|f| f.boot.w_axis.truncate());
-                (a + b) * 0.5 + Vec3::Y * 0.6
-            }
-            Some(Guest::Thief(v)) => v.figure().body.w_axis.truncate() + Vec3::new(0.8, 1.0, 0.0),
-            None => Vec3::ZERO,
+        if let Some(matrix) = walk {
+            u.m4("uShadowM2", matrix);
         }
     }
 
     /// Every piece of whoever is here, with its place and its bend.
-    fn cast(&self) -> Vec<(&Piece, Pose)> {
+    fn cast(&self, feet: Option<&[hiker::Foot; 2]>, figure: Option<&thief::Figure>) -> Vec<(&Piece, Pose)> {
         let mut out = Vec::new();
-        let (Some(who), Some(visit)) = (&self.visitors, &self.visit) else { return out };
-        if !self.walking() {
-            return out;
-        }
+        let Some(who) = &self.visitors else { return out };
         let rigid = |model: Mat4, deform: Vec4| Pose { model, deform, wob: Vec2::ZERO, flop: Vec3::ZERO, limb: Mat3::IDENTITY };
-        match visit {
-            Guest::Hiker(v) => {
-                for (k, f) in v.feet().into_iter().enumerate() {
-                    for p in &who.boots[f.mirrored as usize] {
-                        let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
-                        out.push((p, Pose { wob: f.bend, flop: self.flop[k].0, ..rigid(f.boot, Vec4::new(3.0, 0.0, 0.0, lace)) }));
-                    }
-                    out.extend(who.leg.iter().map(|p| (p, rigid(f.leg, Vec4::ZERO))));
+        if let Some(feet) = feet {
+            for (k, f) in feet.iter().enumerate() {
+                for p in &who.boots[f.mirrored as usize] {
+                    let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
+                    out.push((p, Pose { wob: f.bend, flop: self.flop[k].0, ..rigid(f.boot, Vec4::new(3.0, 0.0, 0.0, lace)) }));
                 }
+                out.extend(who.leg.iter().map(|p| (p, rigid(f.leg, Vec4::ZERO))));
             }
-            Guest::Thief(v) => {
-                let (r, f) = (&who.raccoon, v.figure());
-                let fur = Vec4::new(6.0, 0.030 * f.puff, 0.0, 0.0);
-                let of = |p: &Piece| if p.part < 1.5 { fur } else { Vec4::ZERO };
-                out.extend(r.body.iter().map(|p| (p, rigid(f.body, of(p)))));
-                out.extend(r.head.iter().map(|p| (p, rigid(f.head, of(p)))));
-                for k in 0..2 {
-                    out.extend(r.ears[k].iter().map(|p| (p, rigid(f.ears[k], Vec4::ZERO))));
-                    out.extend(r.hands[k].iter().map(|p| (p, rigid(f.hands[k].0, Vec4::new(5.0, f.hands[k].1, 0.0, 0.0)))));
-                    out.extend(r.arm.iter().map(|p| (p, Pose { limb: f.arms[k], ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.25 * f.puff), 0.0, 0.0)) })));
-                }
-                out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
+        } else if let Some(f) = figure {
+            let r = &who.raccoon;
+            let fur = Vec4::new(6.0, 0.030 * f.puff, 0.0, 0.0);
+            let of = |p: &Piece| if p.part < 1.5 { fur } else { Vec4::ZERO };
+            out.extend(r.body.iter().map(|p| (p, rigid(f.body, of(p)))));
+            out.extend(r.head.iter().map(|p| (p, rigid(f.head, of(p)))));
+            for k in 0..2 {
+                out.extend(r.ears[k].iter().map(|p| (p, rigid(f.ears[k], Vec4::ZERO))));
+                out.extend(r.hands[k].iter().map(|p| (p, rigid(f.hands[k].0, Vec4::new(5.0, f.hands[k].1, 0.0, 0.0)))));
+                out.extend(r.arm.iter().map(|p| (p, Pose { limb: f.arms[k], ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.25 * f.puff), 0.0, 0.0)) })));
             }
+            out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
         }
         out
     }
 
     /// Which way each mesh flexes: rashers sizzle, yolks and whites slosh.
     fn deform(&self, ni: usize, kind: Kind, half: Vec3) -> (Vec4, Vec2) {
-        let owner = |n: usize| (0..3).find(|k| self.names.get(&format!("Egg{}", k + 1)) == Some(&n));
         match kind {
             Kind::Bacon(_) => {
                 let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
@@ -2273,7 +2272,11 @@ impl App {
                 (Vec4::new(1.0, half.x, curl * (1.0 + self.boost), ph), hold.map_or(Vec2::ZERO, |s| s.sag))
             }
             Kind::Yolk | Kind::Egg(_) => {
-                let k = if let Kind::Egg(k) = kind { Some(k) } else { self.nodes[ni].parent.and_then(owner) };
+                let k = if let Kind::Egg(k) = kind {
+                    Some(k)
+                } else {
+                    self.nodes[ni].parent.and_then(|parent| self.food[3..].iter().position(|f| f.node == parent))
+                };
                 // the spring runs in world space; the mesh is turned with its egg
                 let w = k.map_or(Vec2::ZERO, |k| self.wob[k].0);
                 let l = self.nodes[ni].world.inverse().transform_vector3(Vec3::new(w.x, 0.0, w.y));
@@ -2291,14 +2294,15 @@ impl App {
         let (view, proj, cam) = self.camera();
         let vp = proj * view;
         let right = Vec3::new(view.x_axis.x, view.y_axis.x, view.z_axis.x);
-        let res = Vec2::new(self.w as f32, self.h as f32);
-        let dpr = self.w as f32 / self.css_w;
+        let (w, h) = (self.size.w, self.size.h);
+        let res = Vec2::new(w as f32, h as f32);
+        let dpr = w as f32 / self.css_w;
         let tt = self.time;
 
         // ---- the key light's shadow map
         self.light.cast(gl, |u| {
             for &ni in &self.order {
-                let Some(mi) = self.nodes[ni].mesh else { continue };
+                let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
                 u.m4("uModel", &self.nodes[ni].world);
                 for prim in &self.meshes[mi] {
                     if !matches!(prim.kind, Kind::Shell | Kind::Ground | Kind::Oil) {
@@ -2307,9 +2311,18 @@ impl App {
                 }
             }
         });
-        let (cast, square) = (self.cast(), self.visit.as_ref().and_then(|v| v.thief()).map_or(Vec3::X, |v| v.figure().square));
-        if !cast.is_empty() {
-            self.light.cast_walk(gl, &light::walk_matrix(self.walk_mid()), |u| {
+        // Pose the visitor once. The shadows, paint and ink all use the same pose.
+        let feet = self.visit.as_ref().and_then(Guest::hiker).filter(|v| v.walking()).map(Visit::feet);
+        let figure = self.visit.as_ref().and_then(Guest::thief).map(Raid::figure);
+        let square = figure.as_ref().map_or(Vec3::X, |f| f.square);
+        let cast = self.cast(feet.as_ref(), figure.as_ref());
+        let walk = if let Some([a, b]) = &feet {
+            Some(light::walk_matrix((a.boot.w_axis.truncate() + b.boot.w_axis.truncate()) * 0.5 + Vec3::Y * 0.6))
+        } else {
+            figure.as_ref().map(|f| light::walk_matrix(f.body.w_axis.truncate() + Vec3::new(0.8, 1.0, 0.0)))
+        };
+        if let Some(matrix) = &walk {
+            self.light.cast_walk(gl, matrix, |u| {
                 u.v3("uLimbUp", square);
                 for (p, pose) in &cast {
                     pose.send(u);
@@ -2320,7 +2333,7 @@ impl App {
         self.light.bind(gl);
 
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.msaa.fb));
-        gl.viewport(0, 0, self.w, self.h);
+        gl.viewport(0, 0, w, h);
         let bg = srgb(NIGHT);
         gl.depth_mask(true);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[bg.x, bg.y, bg.z, 1.0]);
@@ -2332,9 +2345,16 @@ impl App {
         gl.enable(GL::CULL_FACE);
         gl.cull_face(GL::BACK);
 
+        // WebGL retains uniforms per program. Set the shared values once per
+        // frame, even when dozens of stones and coals share the same shader.
+        let p = &self.p;
+        for prog in [&p.iron, &p.oil, &p.bacon, &p.white, &p.yolk, &p.ground, &p.wood] {
+            self.lights(&prog.bind(gl), cam, &vp, walk.as_ref());
+        }
+
         // ---- opaque cels
         for &ni in &self.order {
-            let Some(mi) = self.nodes[ni].mesh else { continue };
+            let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
             let model = self.nodes[ni].world;
             let nrm = Mat3::from_mat4(model).inverse().transpose();
             for prim in &self.meshes[mi] {
@@ -2349,9 +2369,8 @@ impl App {
                     Kind::Wood(_) => &self.p.wood,
                 };
                 let u = prog.bind(gl);
-                self.lights(&u, cam);
                 let (deform, wob) = self.deform(ni, prim.kind, prim.half);
-                u.m4("uModel", &model).m4("uViewProj", &vp).m3("uNrmMat", &nrm).v3("uSmear", self.smear(ni)).v4("uDeform", deform).v2("uWob", wob);
+                u.m4("uModel", &model).m3("uNrmMat", &nrm).v3("uSmear", self.smear(ni)).v4("uDeform", deform).v2("uWob", wob);
                 match prim.kind {
                     Kind::Iron => {
                         u.v3("uPan", self.nodes[self.i_pan].world.w_axis.truncate());
@@ -2386,19 +2405,13 @@ impl App {
                             let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
                             u.v4(name, at.truncate().extend(at.w * fresh.max(0.01)));
                         }
-                        match &self.visit {
-                            Some(Guest::Hiker(v)) => {
-                                let [a, b] = v.feet();
-                                u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
-                            }
-                            Some(Guest::Thief(v)) => {
-                                // one long shadow, as wide as it is
-                                let f = v.figure();
-                                let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
-                                let (a, b) = (at - side, at + side);
-                                u.v4("uSole0", Vec4::new(a.x, a.z, b.x, b.z)).v4("uSole1", Vec4::new(a.x, a.z, b.x, b.z)).v2("uLift", Vec2::ZERO);
-                            }
-                            None => {}
+                        if let Some([a, b]) = &feet {
+                            u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
+                        } else if let Some(f) = &figure {
+                            let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
+                            let (a, b) = (at - side, at + side);
+                            let shadow = Vec4::new(a.x, a.z, b.x, b.z);
+                            u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO);
                         }
                     }
                     Kind::Shell => {}
@@ -2409,11 +2422,10 @@ impl App {
 
         // ---- whoever is passing
         if !cast.is_empty() {
-            let raid = self.visit.as_ref().and_then(|v| v.thief()).map(|v| v.figure());
-            let u = if raid.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
-            self.lights(&u, cam);
-            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
-            if let Some(f) = &raid {
+            let u = if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
+            self.lights(&u, cam, &vp, walk.as_ref());
+            u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
+            if let Some(f) = &figure {
                 u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
             }
             for (p, pose) in &cast {
@@ -2426,8 +2438,8 @@ impl App {
         // ---- raw eggs falling in their shells (during a refill)
         if let (false, Some(mi)) = (self.shells.is_empty(), self.shell_mesh) {
             let u = self.p.shell.bind(gl);
-            self.lights(&u, cam);
-            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO);
+            self.lights(&u, cam, &vp, walk.as_ref());
+            u.v3("uSmear", Vec3::ZERO).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO);
             for m in &self.shells {
                 u.m4("uModel", m).m3("uNrmMat", &Mat3::from_mat4(*m).inverse().transpose());
                 for prim in &self.meshes[mi] {
@@ -2451,7 +2463,7 @@ impl App {
         let u = self.p.hull.bind(gl);
         u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDusk", Vec4::ZERO).i("uPaint", 5);
         for &ni in &self.order {
-            let Some(mi) = self.nodes[ni].mesh else { continue };
+            let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
             let model = self.nodes[ni].world;
             u.m4("uModel", &model).v3("uSmear", self.smear(ni)).m3("uNrmMV", &Mat3::from_mat4(view * model).inverse().transpose());
             for prim in &self.meshes[mi] {
@@ -2469,7 +2481,7 @@ impl App {
             }
         }
         u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
-        let raid = self.visit.as_ref().and_then(|v| v.thief()).map(|v| v.figure().dim);
+        let raid = figure.as_ref().map(|f| f.dim);
         for (p, pose) in &cast {
             // the pen each part is drawn with, and where the night swallows it
             let (w, col) = if raid.is_some() {
@@ -2492,7 +2504,6 @@ impl App {
 
         // ---- resolve, so the fire can see how far away everything is
         gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
-        let (w, h) = (self.w, self.h);
         let blit = |from: u32, to: &WebGlFramebuffer, mask: u32| {
             gl.read_buffer(from);
             gl.bind_framebuffer(GL::DRAW_FRAMEBUFFER, Some(to));
@@ -2507,7 +2518,6 @@ impl App {
             let body = &self.nodes[self.i_body];
             let squash = body.s / body.bs;
             let fwd = (self.framing().0 - cam).normalize();
-            let small = self.fire_scale();
             gl.disable(GL::DEPTH_TEST);
             gl.depth_mask(false);
             gl.cull_face(GL::FRONT);
@@ -2528,7 +2538,7 @@ impl App {
                     .v3("uCam", cam)
                     .v3("uFwd", fwd)
                     .v2("uNF", NEAR_FAR)
-                    .f("uScale", small)
+                    .f("uScale", self.size.fire_scale)
                     .v3("uBody", body.world.transform_point3(Vec3::ZERO))
                     .v3("uSquash", squash)
                     .v2("uAim", self.face.aim)
@@ -2539,10 +2549,10 @@ impl App {
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.fire.fb));
             gl.viewport(0, 0, rt.fire.w, rt.fire.h);
             // mixed into the last frame's fire, as a shutter would, unless the camera has moved since
-            let seen = (cam, self.framing().0, self.w, self.h);
+            let seen = (cam, self.framing().0);
             // a slow drift moves the picture by less than a pixel or two a frame, and may carry the mix along
             let moved = match self.seen {
-                Some((c, t, w, h)) if (w, h) == (self.w, self.h) => c.distance(cam) + t.distance(seen.1),
+                Some((c, t)) => c.distance(cam) + t.distance(seen.1),
                 _ => 1.0,
             };
             self.seen = Some(seen);
@@ -2587,7 +2597,7 @@ impl App {
             bx.draw(gl, GL::TRIANGLES);
 
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.flat));
-            gl.viewport(0, 0, self.w, self.h);
+            gl.viewport(0, 0, w, h);
             gl.blend_func(GL::ONE, GL::ONE_MINUS_SRC_ALPHA);
             gl.active_texture(GL::TEXTURE2);
             gl.bind_texture(GL::TEXTURE_2D, Some(&rt.fire.tex));
@@ -2595,7 +2605,7 @@ impl App {
             let u = self.p.fire_over.bind(gl);
             u.i("uFire", 2)
                 // world size of a pixel, one unit away
-                .f("uPix", 2.0 * (self.fov * 0.5).tan() / self.h as f32)
+                .f("uPix", 2.0 * (self.fov * 0.5).tan() / h as f32)
                 .v3("uBodyR", BODY_RAD)
                 .v3("uFaceR", self.face.r)
                 .v3("uFaceU", self.face.u)
@@ -2634,11 +2644,11 @@ impl App {
 
         // grease beads on the bacon (ride with the pan)
         gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
-        let scale = self.h as f32 / (2.0 * (self.fov * 0.5).tan());
+        let scale = h as f32 / (2.0 * (self.fov * 0.5).tan());
         let pan_w = self.nodes[self.i_pan].world;
         let hide = if self.tossing { 1.0 } else { 0.0 };
         let u = self.p.points.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at).v3("uBurstOff", self.burst_offset);
+        u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at);
         u.m4("uModel", &pan_w).f("uMode", 3.0);
         if let Some(m) = &self.beads { m.draw(gl, GL::POINTS); }
 
@@ -2658,8 +2668,8 @@ impl App {
         // additive sparks + embers + poke burst (they glow)
         gl.blend_func(GL::ONE, GL::ONE);
         let u = self.p.points.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at).v3("uBurstOff", self.burst_offset);
-        u.m4("uModel", &pan_w).f("uMode", 1.0);
+        // The pan transform and frame uniforms are still set from the grease beads.
+        u.f("uMode", 1.0);
         if let Some(m) = &self.sparks { m.draw(gl, GL::POINTS); }
         u.m4("uModel", &Mat4::IDENTITY).f("uMode", 0.0);
         if let Some(m) = &self.embers { m.draw(gl, GL::POINTS); }
@@ -2697,7 +2707,7 @@ impl App {
         }
 
         gl.bind_framebuffer(GL::FRAMEBUFFER, None);
-        gl.viewport(0, 0, self.w, self.h);
+        gl.viewport(0, 0, w, h);
         let u = self.p.comp.bind(gl);
         gl.active_texture(GL::TEXTURE0);
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.scene.tex));

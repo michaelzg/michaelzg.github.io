@@ -65,6 +65,13 @@ pub struct Stone {
     pub shape: Vec<Vec3>,
 }
 
+impl Stone {
+    /// Height of the centre when the lowest vertex touches the ground.
+    fn resting_height(&self, rot: Quat) -> f32 {
+        GROUND - 0.02 - self.shape.iter().map(|&p| (rot * p).y).fold(f32::MAX, f32::min)
+    }
+}
+
 pub struct Visit {
     pub t: f32,
     pub stone: Stone,
@@ -76,6 +83,7 @@ pub struct Visit {
     /// Square to the path, toward the fire.
     across: Vec3,
     rest: Vec3,
+    rest_rot: Quat,
     curl: Vec3,
     axis: Vec3,
     spin: f32,
@@ -86,9 +94,12 @@ impl Visit {
         let along = Vec3::new(dir * SLANT.cos(), 0.0, SLANT.sin());
         let across = Vec3::new(-dir * SLANT.sin(), 0.0, SLANT.cos());
         let out = |a: f32, b: f32| stone.home + along * a + across * b;
-        let (rest, curl) = (out(1.50, 0.88), out(1.40, -0.02));
+        let (mut rest, curl) = (out(1.50, 0.88), out(1.40, -0.02));
         let axis = Vec3::Y.cross((rest - stone.home).normalize());
-        Visit { t: 0.0, stone, dir, again, along, across, rest, curl, axis, spin: TAU * 1.5 + 0.55 }
+        let spin = TAU * 1.5 + 0.55;
+        let rest_rot = Quat::from_axis_angle(axis, spin) * stone.rot;
+        rest.y = stone.resting_height(rest_rot);
+        Visit { t: 0.0, stone, dir, again, along, across, rest, rest_rot, curl, axis, spin }
     }
 
     pub fn over(&self) -> bool {
@@ -192,16 +203,6 @@ impl Visit {
 
     // ---------------------------------------------------------------- the stone
 
-    /// How high its middle sits with this turn on it, lying on the ground.
-    fn lie(&self, rot: Quat) -> f32 {
-        GROUND - 0.02 - self.stone.shape.iter().map(|&p| (rot * p).y).fold(f32::MAX, f32::min)
-    }
-
-    fn settled(&self) -> (Vec3, Quat) {
-        let rot = Quat::from_axis_angle(self.axis, self.spin) * self.stone.rot;
-        (Vec3::new(self.rest.x, self.lie(rot), self.rest.z), rot)
-    }
-
     /// Put back, but proud of its socket and not quite straight.
     fn askew(&self) -> (Vec3, Quat) {
         (self.stone.home + Vec3::Y * 0.085, Quat::from_rotation_y(0.62 * self.dir) * Quat::from_axis_angle(self.along, 0.16) * self.stone.rot)
@@ -216,7 +217,6 @@ impl Visit {
         if b <= 0.0 || b > PATS[1] + 0.2 {
             return (self.stone.home, self.stone.rot);
         }
-        let (rest, rest_rot) = self.settled();
         if b < TUMBLE {
             let u = b / TUMBLE;
             let q = 1.0 - (1.0 - u).powf(2.3);
@@ -233,15 +233,15 @@ impl Visit {
                 }
                 from = to;
             }
-            p.y = self.stone.home.y + (self.lie(rot) - self.stone.home.y) * smooth(0.0, 0.10, b) + hop;
+            p.y = self.stone.home.y + (self.stone.resting_height(rot) - self.stone.home.y) * smooth(0.0, 0.10, b) + hop;
             return (p, rot);
         }
         let (put, put_rot) = self.askew();
         if b < LIFT {
-            (rest, rest_rot)
+            (self.rest, self.rest_rot)
         } else if b < DOWN {
             let v = ease_io(((b - CARRY) / (LOWER - CARRY)).clamp(0.0, 1.0));
-            (self.palm(b) - self.hold(), rest_rot.slerp(put_rot, v))
+            (self.palm(b) - self.hold(), self.rest_rot.slerp(put_rot, v))
         } else {
             // turned true in two nudges, then patted down
             let v = 0.55 * ease_out_back(((b - TURN) / 0.32).clamp(0.0, 1.0)) + 0.45 * ease_out_back(((b - TURN - 0.45) / 0.32).clamp(0.0, 1.0));
@@ -259,7 +259,7 @@ impl Visit {
 
     /// The path of the hand while it has hold of the stone.
     fn palm(&self, b: f32) -> Vec3 {
-        let (from, to) = (self.settled().0 + self.hold(), self.askew().0 + self.hold());
+        let (from, to) = (self.rest + self.hold(), self.askew().0 + self.hold());
         let over = to + Vec3::Y * 0.46;
         if b < CARRY {
             // it's heavier than it looks
@@ -283,7 +283,7 @@ impl Visit {
         if !(REACH..HOME).contains(&b) {
             return None;
         }
-        let hover = self.settled().0 + self.hold() + Vec3::Y * 0.24;
+        let hover = self.rest + self.hold() + Vec3::Y * 0.24;
         let to = self.askew().0 + self.hold();
         let top = self.stone.home + Vec3::new(-self.dir * 0.10, 0.36, 0.02);
         let above = top + Vec3::Y * 0.26;
@@ -292,7 +292,7 @@ impl Visit {
             (side.lerp(hover, ease_io(u)) + Vec3::Y * 0.30 * (PI * u).sin(), smooth(0.0, 0.35, u), 0.0)
         } else if b < LIFT {
             let u = (b - GRIP) / (LIFT - GRIP);
-            (hover.lerp(self.settled().0 + self.hold(), ease_io((u * 1.6).min(1.0))), 1.0, smooth(0.35, 0.9, u))
+            (hover.lerp(self.rest + self.hold(), ease_io((u * 1.6).min(1.0))), 1.0, smooth(0.35, 0.9, u))
         } else if b < DOWN {
             (self.palm(b), 1.0, 1.0)
         } else if b < TURN {
@@ -332,7 +332,7 @@ impl Visit {
             _ if b < DOWN => (Mood::Effort, stone),
             _ if b < TURN => (Mood::Confused, stone),
             _ if b < BACK => (Mood::Content, stone),
-            _ => (if self.again % 2 == 0 { Mood::Smug } else { Mood::Happy }, Look::You),
+            _ => (if self.again.is_multiple_of(2) { Mood::Smug } else { Mood::Happy }, Look::You),
         }
     }
 

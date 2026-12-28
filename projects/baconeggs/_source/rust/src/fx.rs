@@ -5,7 +5,7 @@
 use glam::{Mat4, Vec3, Vec4};
 use web_sys::{WebGl2RenderingContext as GL, WebGlBuffer, WebGlVertexArrayObject};
 
-use crate::gfx::Prog;
+use crate::{gfx::Prog, Rng, TAU};
 
 struct Part {
     p: Vec3,
@@ -24,13 +24,13 @@ pub struct Fx {
     parts: Vec<Part>,
     vao: WebGlVertexArrayObject,
     buf: WebGlBuffer,
-    cap: usize,
     data: Vec<f32>,
-    seed: u32,
+    rng: Rng,
     /// Where chips come to rest: the log platform (half x, half z, top y), else the ash (y).
     pub floor: [f32; 4],
 }
 
+const MAX_PARTICLES: usize = 900;
 const FLOATS: usize = 8; // xyz size rgba
 
 impl Fx {
@@ -39,35 +39,23 @@ impl Fx {
         gl.bind_vertex_array(Some(&vao));
         let buf = gl.create_buffer().expect("buffer");
         gl.bind_buffer(GL::ARRAY_BUFFER, Some(&buf));
-        let cap = 1024;
-        gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (cap * FLOATS * 4) as i32, GL::DYNAMIC_DRAW);
+        gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (MAX_PARTICLES * FLOATS * 4) as i32, GL::DYNAMIC_DRAW);
         gl.enable_vertex_attrib_array(0);
         gl.vertex_attrib_pointer_with_i32(0, 4, GL::FLOAT, false, (FLOATS * 4) as i32, 0);
         gl.enable_vertex_attrib_array(1);
         gl.vertex_attrib_pointer_with_i32(1, 4, GL::FLOAT, false, (FLOATS * 4) as i32, 16);
         gl.bind_vertex_array(None);
-        Fx { parts: Vec::new(), vao, buf, cap, data: Vec::new(), seed: 0x2F6B_91D3, floor: [0.0, 0.0, -0.29, -0.29] }
+        Fx { parts: Vec::new(), vao, buf, data: Vec::new(), rng: Rng(0x2F6B_91D3), floor: [0.0, 0.0, -0.29, -0.29] }
     }
 
-    fn rnd(&mut self) -> f32 {
-        let mut x = self.seed;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.seed = x;
-        (x.wrapping_mul(0x9E37_79B9) >> 8) as f32 / (1u32 << 24) as f32
-    }
-    fn r(&mut self, a: f32, b: f32) -> f32 {
-        a + (b - a) * self.rnd()
-    }
     fn dir_up(&mut self, spread: f32) -> Vec3 {
-        let a = self.r(0.0, std::f32::consts::TAU);
-        let s = self.r(0.2, 1.0) * spread;
+        let a = self.rng.range(0.0, TAU);
+        let s = self.rng.range(0.2, 1.0) * spread;
         Vec3::new(a.cos() * s, 1.0, a.sin() * s).normalize()
     }
     #[allow(clippy::too_many_arguments)]
     fn push(&mut self, p: Vec3, v: Vec3, life: f32, size: f32, c0: Vec4, c1: Vec4, grav: f32, drag: f32, add: bool) {
-        if self.parts.len() < 900 {
+        if self.parts.len() < MAX_PARTICLES {
             self.parts.push(Part { p, v, age: 0.0, life, size, c0, c1, grav, drag, add });
         }
     }
@@ -76,15 +64,15 @@ impl Fx {
     pub fn splash(&mut self, at: Vec3, n: usize) {
         for _ in 0..n {
             let d = self.dir_up(1.3);
-            let sp = self.r(0.8, 2.1);
-            let (life, size) = (self.r(0.45, 0.8), self.r(0.012, 0.024));
+            let sp = self.rng.range(0.8, 2.1);
+            let (life, size) = (self.rng.range(0.45, 0.8), self.rng.range(0.012, 0.024));
             let oil = Vec4::new(0.72, 0.46, 0.16, 1.0);
             self.push(at, d * sp, life, size, oil, Vec4::new(0.45, 0.25, 0.08, 0.0), 7.5, 0.4, false);
         }
         for _ in 0..n / 2 {
             let d = self.dir_up(1.0);
-            let sp = self.r(1.0, 2.4);
-            let life = self.r(0.3, 0.55);
+            let sp = self.rng.range(1.0, 2.4);
+            let life = self.rng.range(0.3, 0.55);
             self.push(at, d * sp, life, 0.02, Vec4::new(1.0, 0.85, 0.5, 1.0), Vec4::new(1.0, 0.5, 0.1, 0.0), 6.0, 0.5, true);
         }
     }
@@ -93,8 +81,8 @@ impl Fx {
     pub fn shell_bits(&mut self, at: Vec3) {
         for _ in 0..14 {
             let d = self.dir_up(1.8);
-            let sp = self.r(0.7, 1.7);
-            let (life, size) = (self.r(0.5, 0.85), self.r(0.018, 0.032));
+            let sp = self.rng.range(0.7, 1.7);
+            let (life, size) = (self.rng.range(0.5, 0.85), self.rng.range(0.018, 0.032));
             let c = Vec4::new(0.95, 0.9, 0.8, 1.0);
             self.push(at + Vec3::Y * 0.05, d * sp, life, size, c, Vec4::new(0.85, 0.78, 0.66, 0.0), 8.0, 0.3, false);
         }
@@ -103,9 +91,9 @@ impl Fx {
     /// Crumbs and sparks spat out of the mouth while chomping.
     pub fn crumbs(&mut self, at: Vec3, out: Vec3, n: usize) {
         for i in 0..n {
-            let spread = Vec3::new(self.r(-0.9, 0.9), self.r(0.3, 1.2), self.r(-0.4, 0.4));
-            let v = (out * self.r(0.4, 1.0) + spread) * self.r(0.6, 1.3);
-            let (life, size) = (self.r(0.4, 0.75), self.r(0.012, 0.022));
+            let spread = Vec3::new(self.rng.range(-0.9, 0.9), self.rng.range(0.3, 1.2), self.rng.range(-0.4, 0.4));
+            let v = (out * self.rng.range(0.4, 1.0) + spread) * self.rng.range(0.6, 1.3);
+            let (life, size) = (self.rng.range(0.4, 0.75), self.rng.range(0.012, 0.022));
             let c = if i % 3 == 0 { Vec4::new(1.0, 0.95, 0.82, 1.0) } else { Vec4::new(0.78, 0.3, 0.2, 1.0) };
             self.push(at, v, life, size, c, c * Vec4::new(0.8, 0.8, 0.8, 0.0), 6.5, 0.6, false);
         }
@@ -115,9 +103,9 @@ impl Fx {
     /// Grit and small stones jumping off the ground, thrown mostly one way.
     pub fn grit(&mut self, at: Vec3, way: Vec3, n: usize, weight: f32) {
         for i in 0..n {
-            let d = self.dir_up(1.5) * self.r(0.7, 2.0) * weight + way * self.r(0.3, 1.0);
-            let off = Vec3::new(self.r(-0.45, 0.45), 0.02, self.r(-0.45, 0.45));
-            let (life, size) = (self.r(0.55, 1.0), self.r(0.020, 0.055));
+            let d = self.dir_up(1.5) * self.rng.range(0.7, 2.0) * weight + way * self.rng.range(0.3, 1.0);
+            let off = Vec3::new(self.rng.range(-0.45, 0.45), 0.02, self.rng.range(-0.45, 0.45));
+            let (life, size) = (self.rng.range(0.55, 1.0), self.rng.range(0.020, 0.055));
             let c = if i % 3 == 0 { Vec4::new(0.34, 0.22, 0.17, 1.0) } else { Vec4::new(0.17, 0.10, 0.10, 1.0) };
             self.push(at + off, d, life, size, c, c * Vec4::new(0.8, 0.8, 0.8, 0.0), 7.0, 0.3, false);
         }
@@ -127,9 +115,9 @@ impl Fx {
     pub fn sparks(&mut self, at: Vec3, n: usize, up: f32) {
         for _ in 0..n {
             let d = self.dir_up(1.2);
-            let sp = self.r(0.6, 1.8) * up;
-            let life = self.r(0.4, 0.9);
-            let size = self.r(0.02, 0.04);
+            let sp = self.rng.range(0.6, 1.8) * up;
+            let life = self.rng.range(0.4, 0.9);
+            let size = self.rng.range(0.02, 0.04);
             self.push(at, d * sp, life, size, Vec4::new(1.0, 0.86, 0.45, 1.0), Vec4::new(1.0, 0.35, 0.08, 0.0), -0.6, 1.2, true);
         }
     }
@@ -168,11 +156,6 @@ impl Fx {
         }
         gl.bind_vertex_array(Some(&self.vao));
         gl.bind_buffer(GL::ARRAY_BUFFER, Some(&self.buf));
-        let n = self.data.len() / FLOATS;
-        if n > self.cap {
-            self.cap = n.next_power_of_two();
-            gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (self.cap * FLOATS * 4) as i32, GL::DYNAMIC_DRAW);
-        }
         // WebGL copies synchronously. Do not allocate or grow wasm memory between
         // creating this view and uploading it, and never retain the view.
         let arr = unsafe { js_sys::Float32Array::view(&self.data) };

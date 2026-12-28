@@ -61,9 +61,8 @@ pub struct Raid {
     /// The rasher's node, and the two places on it where it's held, as it lies in the pan.
     pub node: usize,
     ends: [Vec3; 2],
-    half: f32,
-    /// It ran off with nothing: when, and how it stood.
-    scared: Option<(f32, Figure)>,
+    /// Pose to blend from if a tap interrupts the approach.
+    scared: Option<Box<Figure>>,
 }
 
 /// Something long bent along a curve: where it starts, what it bends toward, where it ends.
@@ -130,7 +129,7 @@ impl Raid {
     /// `rest` is how the rasher lies in the pan, in the world.
     pub fn new(node: usize, rest: &Mat4, half: f32, again: u32) -> Raid {
         let end = |s: f32| rest.transform_point3(Vec3::new(s * (half - INSET), 0.0, 0.0));
-        Raid { t: 0.0, again, node, ends: [end(-1.0), end(1.0)], half, scared: None }
+        Raid { t: 0.0, again, node, ends: [end(-1.0), end(1.0)], scared: None }
     }
 
     pub fn over(&self) -> bool {
@@ -140,7 +139,7 @@ impl Raid {
     /// The pan jumped. If it hasn't got the bacon yet, it bolts.
     pub fn startle(&mut self) {
         if self.scared.is_none() && (CREEP..GRAB).contains(&self.t) {
-            self.scared = Some((self.t, self.figure()));
+            self.scared = Some(Box::new(self.figure()));
             self.t = BOLT;
         }
     }
@@ -261,11 +260,11 @@ impl Raid {
     pub fn mind(&self) -> (Mood, Look) {
         let t = self.t;
         let sore = self.again >= 2;
-        let them = Look::At(self.figure().head.w_axis.truncate());
+        let them = || Look::At(self.figure().head.w_axis.truncate());
         if self.scared.is_some() {
             return match t {
-                _ if t < BOLT + 0.9 => (Mood::Surprised, them),
-                _ if t < GONE + 0.7 => (Mood::Cross, them),
+                _ if t < BOLT + 0.9 => (Mood::Surprised, them()),
+                _ if t < GONE + 0.7 => (Mood::Cross, them()),
                 _ => (Mood::Smug, Look::You),
             };
         }
@@ -277,14 +276,14 @@ impl Raid {
             _ if t < GRAB + 0.35 => (Mood::Content, Look::You),
             _ if t < OUT - 0.35 => (Mood::Confused, Look::At(Vec3::new(-0.45, 1.1, 0.5))),
             _ if t < CAUGHT => (Mood::Alert, meat()),
-            _ if t < CAUGHT + 0.60 => (Mood::Surprised, them),
-            _ if t < SNATCH + 0.30 => (Mood::Cross, them),
+            _ if t < CAUGHT + 0.60 => (Mood::Surprised, them()),
+            _ if t < SNATCH + 0.30 => (Mood::Cross, them()),
             _ if t < 11.35 => (Mood::Effort, meat()),
-            _ if t < 12.10 => (Mood::Cross, them),
+            _ if t < 12.10 => (Mood::Cross, them()),
             _ if t < YELP + 0.25 => (Mood::Effort, meat()),
-            _ if t < CARRY => (Mood::Cross, them),
+            _ if t < CARRY => (Mood::Cross, them()),
             _ if t < BACK => (Mood::Content, meat()),
-            _ if t < SEEN => (if self.again % 2 == 0 { Mood::Smug } else { Mood::Happy }, Look::You),
+            _ if t < SEEN => (if self.again.is_multiple_of(2) { Mood::Smug } else { Mood::Happy }, Look::You),
             _ if t < SEEN + 0.75 => (Mood::Deadpan, Look::At(DARK + Vec3::Y * 0.9)),
             _ => (Mood::Deadpan, Look::You),
         }
@@ -320,7 +319,7 @@ impl Raid {
     pub fn figure(&self) -> Figure {
         let now = self.pose();
         match &self.scared {
-            Some((_, was)) if self.t < BOLT + 0.28 => was.mix(&now, smooth(BOLT, BOLT + 0.28, self.t)),
+            Some(was) if self.t < BOLT + 0.28 => was.mix(&now, smooth(BOLT, BOLT + 0.28, self.t)),
             _ => now,
         }
     }
@@ -419,7 +418,7 @@ impl Raid {
         let haul = facing(Vec3::new(0.86, 0.02, -0.02), Vec3::new(-0.15, 0.80, 0.55));
         let mut hands = [(tuck(1.0), tucked, 0.40), (tuck(-1.0), tucked, 0.40)];
         let go = ease_io(((t - REACH) / 0.55).clamp(0.0, 1.0));
-        if t >= REACH && t < YELP && !fled {
+        if (REACH..YELP).contains(&t) && !fled {
             let r = tucked.slerp(poise, go).slerp(haul, smooth(LIFT, OUT, t)).slerp(facing(along + Vec3::Y * 0.12, Vec3::new(0.0, 0.80, 0.60)), strain);
             let held = if t < GRAB { reach_to } else { a };
             let wiggle = 0.16 * (t * 21.0).sin() * smooth(6.66, 6.72, t) * (1.0 - smooth(GRAB - 0.14, GRAB - 0.10, t));
@@ -490,7 +489,7 @@ impl Raid {
         self.t = to;
         let due = |t: f32| t > from && t <= to;
         let mut out = Vec::new();
-        let feet = |t: f32| Raid { t, again: 0, node: 0, ends: self.ends, half: self.half, scared: None }.figure().body.w_axis.truncate() * Vec3::new(1.0, 0.0, 1.0) + Vec3::Y * GROUND;
+        let feet = |t: f32| Raid { t, again: 0, node: 0, ends: self.ends, scared: None }.figure().body.w_axis.truncate() * Vec3::new(1.0, 0.0, 1.0) + Vec3::Y * GROUND;
         for k in 0..4 {
             let at = BOLT + 0.12 + 0.13 * k as f32;
             if due(at) {
