@@ -121,6 +121,7 @@ impl Tarp {
             .v3("uEye", eye)
             .v2("uHalf", HALF)
             .i("uPaint", 5)
+            .f("uRoll", if weather.sleeve && weather.setup() { 1. } else { 0. })
             .f("uTau", TAU);
         // During the cutaway, avoid clipping the fire on transparent cloth.
         gl.depth_mask(alpha > 0.98);
@@ -134,7 +135,7 @@ uniform mat4 uVP;
 uniform mat3 uStage;
 uniform vec4 uShape;
 uniform vec2 uHalf;
-uniform float uTau;
+uniform float uTau, uRoll;
 out vec3 vLocal, vParam;
 vec3 fabric(float x, float z) {
   float loose = 1.-uShape.x;
@@ -160,7 +161,7 @@ void main() {
       radius=0.013+0.016*step(u,0.02);
     } else {
       p=start+vec3(0.63*u-0.14,-0.01,0.012);
-      radius=0.015+(0.019+0.20*(1.-smoothstep(0.62,1.,uShape.x)))*sin(3.14159*u);
+      radius=0.015+(0.019+0.20*uRoll*(1.-smoothstep(0.62,1.,uShape.x)))*sin(3.14159*u);
     }
     p.yz+=radius*vec2(cos(uTau*v),sin(uTau*v));
   }

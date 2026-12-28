@@ -33,6 +33,7 @@ pub struct Weather {
     left: f32,
     pub age: f32,
     passing: f32,
+    pulling: bool,
     pub sleeve: bool,
     pub rain: f32,
     pub wet: f32,
@@ -60,6 +61,7 @@ impl Weather {
             left: 0.,
             age: 0.,
             passing: 0.,
+            pulling: false,
             sleeve: false,
             rain: 0.,
             wet: 0.,
@@ -104,13 +106,14 @@ impl Weather {
         if self.phase == Phase::Shower {
             return;
         }
-        if self.cover == 0. {
+        if self.cover == 0. && !self.setup() {
             self.stage = Quat::from_rotation_y(yaw);
             self.sleeve = false;
             self.age = 0.;
         }
         self.start = Vec3::new(self.rain, self.mist, self.cover);
         self.phase = Phase::Shower;
+        self.pulling = false;
         self.left = self.rng.range(180., 480.) - EBB;
         self.idle = self.rng.range(35., 56.);
     }
@@ -119,6 +122,7 @@ impl Weather {
         if self.phase != Phase::Shower {
             return;
         }
+        self.pulling = self.setup() || self.cover > 0.;
         self.phase = Phase::Passing;
         self.passing = 0.;
         self.start = Vec3::new(self.rain, self.mist, self.cover);
@@ -126,7 +130,7 @@ impl Weather {
     }
 
     pub fn opening(&self) -> bool {
-        (self.phase == Phase::Shower || self.cover > 0.) && self.age < 20. && !self.reduced
+        (self.phase == Phase::Shower || self.pulling) && self.age < 20. && !self.reduced
     }
 
     pub fn setup(&self) -> bool {
@@ -172,11 +176,12 @@ impl Weather {
                 self.mist = self.start.y * (1. - smooth(5., 68., self.passing));
                 // Finish a pull already underway. Never leave a half-open
                 // fly suspended over the fire for the duration of the ebb.
-                if self.start.z > 0. {
+                if self.pulling {
                     self.cover = smooth(8.8, 13.8, self.age) * (1. - smooth(55., 63., self.passing));
                 }
                 if self.passing >= 68. {
                     self.phase = Phase::Clear;
+                    self.pulling = false;
                     self.left = self.rng.range(255., 480.);
                 }
             }
@@ -191,7 +196,7 @@ impl Weather {
             if self.sleeve && (crossed(6.6) || crossed(11.8)) {
                 sounds |= sound::SLEEVE;
             }
-            if crossed(16.75) && free {
+            if crossed(16.75) && free && self.phase == Phase::Shower {
                 sounds |= sound::SIGH;
             }
         }
@@ -364,6 +369,19 @@ mod tests {
         }
         assert_eq!(cues & (sound::SLEEVE | sound::SIGH), 0);
         assert_eq!(w.cover, 1.);
+    }
+
+    #[test]
+    fn choosing_clear_mid_reach_does_not_cut_off_the_arm() {
+        let mut w = Weather::new(false);
+        w.select(2, 0.);
+        run(&mut w, 7.);
+        assert!(w.setup() && w.sleeve);
+        w.select(0, 0.);
+        run(&mut w, 3.);
+        assert!(w.setup() && w.sleeve && w.cover > 0.);
+        run(&mut w, 66.);
+        assert_eq!((w.cover, w.rain), (0., 0.));
     }
 
     #[test]
