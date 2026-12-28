@@ -22,6 +22,9 @@ const LIFT: f32 = 33.20;
 const END: f32 = 40.;
 const CRUMB: f32 = 10.31;
 const THICK: f32 = 0.132;
+// Limit extension as the fork rolls so the fingertip stays outside its handle.
+const UNFURL: f32 = 0.19;
+const RIGHT: Mat4 = Mat4::from_cols(Vec4::X, Vec4::Y, Vec4::NEG_Z, Vec4::W);
 // The knife covers a little more of the slice on each pass. Local xz,
 // duration and contact times are shared with the paint and scrape cues.
 const STROKES: [(f32, f32, Vec2, Vec2); 3] = [
@@ -286,8 +289,16 @@ impl Toast {
         let leave = smooth(33.94, 36.3, t);
         let wave = 0.032 * (t * 2.53).sin() * hold(t, 1., 4.7, 22.86, DOWN) * self.motion();
         let x = 1.934 + 5.37 * enter + 0.20 * inspect - 0.026 * withdraw + wave + 0.21 * lift + 6.88 * leave
-            - self.compact * (0.26 + 0.11 * inspect + 0.09 * withdraw);
-        let y = 1.014 + 1.12 * enter + 0.311 * inspect + 0.21 * withdraw - 0.376 * settle
+            - self.compact * (0.26 + 0.11 * inspect + 0.235 * withdraw);
+        // Seat the toast, then let the supporting wrist take the weight of
+        // the knife. Slice, butter, fork, board and both hands move together.
+        let impact = hold(t, DOWN, 25.01, 25.02, 25.38);
+        let load = STROKES.iter()
+            .map(|&(a, b, _, _)| hold(t, a, a + 0.23, b - 0.18, b))
+            .sum::<f32>();
+        let yield_to_weight = (0.032 * impact + 0.014 * load) * self.motion();
+        let y = 1.014 - yield_to_weight + 1.12 * enter + 0.311 * inspect + 0.21 * withdraw
+            - (0.376 + 0.32 * self.compact) * settle
             + 0.65 * lift
             + 1.68 * leave
             + 0.56 * wave;
@@ -302,15 +313,15 @@ impl Toast {
                 (17.44, 0.54),
                 (19.22, 0.15),
                 (22.86, 0.078),
-                (DOWN, 0.263),
-                (LIFT, 0.263),
+                (DOWN, 0.16),
+                (LIFT, 0.16),
                 (34.57, 0.39),
                 (36., 0.14),
             ],
             t,
         );
         let yaw = 0.356 + 0.15 * enter - 0.232 * withdraw + 0.23 * lift + self.compact * (0.67 - 0.53 * withdraw);
-        let pitch = 0.113 + 0.09 * inspect - 0.113 * settle + 0.071 * lift;
+        let pitch = 0.113 + 0.09 * inspect - 0.113 * settle + 0.071 * lift + 0.47 * yield_to_weight;
         self.stage
             * shift(x, y, z)
             * Mat4::from_rotation_y(yaw)
@@ -327,9 +338,33 @@ impl Toast {
         // Once the top of the board meets the bread, hold it there until
         // the lift. Enter underneath, leading with the rounded end.
         let t = self.beat();
-        let away = 1. - smooth(22.74, 24.55, t) + smooth(33.65, 35.47, t);
+        if (DOWN..=LIFT).contains(&t) {
+            return self.slice() * shift(0., -THICK, 0.);
+        }
+        let enter = 1. - smooth(22.74, 24.77, t);
+        let leave = smooth(33.65, 35.47, t);
+        let away = enter + leave;
         let at = Toast { t: DOWN, ..*self }.slice();
-        at * shift(6.65 * away, -THICK - 0.13 * away, 0.227 * away)
+        at * shift(6.65 * away, -THICK - 0.54 * away * (2. - away), 0.41 * away)
+            * Mat4::from_rotation_y((0.31 * enter - 0.24 * leave) * self.motion())
+            * Mat4::from_rotation_z(-0.16 * away * self.motion())
+    }
+
+    // The left palm bears the near corner. Turn it up, then bring
+    // the wrist in diagonally so the thumb can reach around the rim.
+    fn support(board: Mat4) -> Mat4 {
+        board * shift(1.032, -0.183, 0.416)
+            * Mat4::from_rotation_y(-0.524)
+            * Mat4::from_rotation_x(std::f32::consts::PI)
+    }
+
+    fn pickup(&self) -> (Mat4, Vec4) {
+        let t = self.beat();
+        let enter = 1. - smooth(31.95, 33.1, t);
+        let close = smooth(LIFT, 33.84, t);
+        let grip = 1.031 + 0.021 * self.seed;
+        let hand = self.slice() * shift(grip + 6.16 * enter, 0.34 * enter, -0.058) * RIGHT;
+        (hand, Vec4::new(9., 0., close, 1. - close))
     }
 
     fn fork(&self) -> Mat4 {
@@ -370,7 +405,7 @@ impl Toast {
         self.slice()
             * shift(p.x + 6.31 * (reach + away), high, p.y - 0.45 * (reach + away))
             * Mat4::from_rotation_y(0.258 + 0.095 * pressure)
-            * Mat4::from_rotation_z(0.092 + 0.058 * pressure)
+            * Mat4::from_rotation_z(0.194 + 0.055 * pressure)
             * Mat4::from_rotation_x(roll)
     }
 
@@ -439,8 +474,7 @@ impl Toast {
             return;
         }
         // Slot zero draws the six parts of a hand, then the props in PARTS order.
-        let mut draw = |model, pose: Option<f32>, part: usize| {
-            let deform = pose.map_or(Vec4::ZERO, |open| Vec4::new(7., open, 1., 0.));
+        let mut draw = |model, deform, part: usize| {
             for p in kit.iter().filter(|p| (p.part as usize).saturating_sub(5) == part) {
                 out.push((
                     p,
@@ -454,53 +488,50 @@ impl Toast {
                 ));
             }
         };
-        draw(self.bread(), None, 1);
+        draw(self.bread(), Vec4::ZERO, 1);
         if !self.reduced && (CRUMB..CRUMB + 0.33).contains(&t) {
             let r = self.crumb(t);
             draw(
                 Mat4::from_translation(r)
                     * Mat4::from_rotation_x(t * 17.)
                     * Mat4::from_scale(Vec3::new(0.038, 0.09, 0.032)),
-                None,
+                Vec4::ZERO,
                 1,
             );
         }
         if t < 26.14 {
             let fork = self.fork();
             let turn = smooth(14.62, 16.7, t);
-            draw(fork, None, 3);
+            // Relax the index to roll the cylindrical handle across
+            // the pads, then close the grip again to check the colour.
+            let roll = UNFURL * hold(t, 14.55, 15.44, 15.85, 16.65);
+            draw(fork, Vec4::ZERO, 3);
             draw(
-                fork * shift(2.02, 0., 0.) * Mat4::from_rotation_x(2.31 - 1.96 * turn),
-                Some(0.),
+                fork * shift(2.02, 0., 0.) * Mat4::from_rotation_x(2.22 - 2.37 * turn) * RIGHT,
+                Vec4::new(9., -roll, 0., 0.),
                 0,
             );
         }
         if (22.74..35.47).contains(&t) {
             let board = self.board();
-            draw(board, None, 2);
-            draw(
-                board * shift(0.729, -0.081, 0.45) * Mat4::from_scale(Vec3::new(1., -1., -1.)),
-                Some(1.),
-                0,
-            );
+            draw(board, Vec4::ZERO, 2);
+            draw(Self::support(board), Vec4::new(9., 1., 0., 0.), 0);
         }
         if (26.06..31.87).contains(&t) {
             let knife = self.knife();
-            draw(knife, None, 4);
-            draw(knife * shift(1.16, 0., 0.) * Mat4::from_rotation_x(0.83), Some(0.), 0);
+            draw(knife, Vec4::ZERO, 4);
+            draw(
+                knife * shift(1.16, 0., 0.) * Mat4::from_rotation_x(-0.32) * RIGHT,
+                Vec4::new(9., -1., 0., 0.),
+                0,
+            );
             if self.cream() > 0.01 {
-                draw(self.butter(), None, 5);
+                draw(self.butter(), Vec4::ZERO, 5);
             }
         }
         if t > 31.95 {
-            let enter = 1. - smooth(31.95, 33.1, t);
-            draw(
-                self.slice()
-                    * shift(1.135 + 6.16 * enter, 0.013 * enter, -0.087)
-                    * Mat4::from_scale(Vec3::new(1., 1., -1.)),
-                Some(0.5),
-                0,
-            );
+            let (hand, grip) = self.pickup();
+            draw(hand, grip, 0);
         }
     }
 }
@@ -601,6 +632,68 @@ mod tests {
             }
             v.t = 36.7;
             assert_eq!(v.lid(), 0.);
+        }
+    }
+
+    #[test]
+    fn the_whole_crust_rests_on_the_flat_board() {
+        let kit = assets::load(include_bytes!("../../../toast.glb")).unwrap();
+        let part = |name| kit.meshes.iter().flatten().find(|p| p.material == name).unwrap();
+        let board = part("M_Board");
+        // Test against the exported top faces. A bounding box would also
+        // accept a board with a missing corner underneath the bread.
+        let top: Vec<_> = board.idx.as_chunks::<3>().0.iter().filter_map(|tri| {
+            let face = tri.map(|i| board.pos[i as usize]);
+            face.iter().all(|p| p[1].abs() < 0.001)
+                .then(|| face.map(|[x, _, z]| Vec2::new(x, z)))
+        }).collect();
+        for seed in [-1., 1.] {
+            let mut v = Toast::new(0., 1.03, 10.5, 1.6, seed, 0., false);
+            v.t = DOWN;
+            let rest = v.board().inverse() * v.bread();
+            for &point in &part("M_Bread").pos {
+                let p = rest.transform_point3(point.into());
+                let q = Vec2::new(p.x, p.z);
+                assert!(top.iter().any(|&[a, b, c]| {
+                    let side = [(a, b), (b, c), (c, a)].map(|(u, v)| (v - u).perp_dot(q - u));
+                    side.iter().all(|&s| s >= 0.) || side.iter().all(|&s| s <= 0.)
+                }), "unsupported bread at {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn fingers_wrap_the_handle_and_clear_the_board_through_pickup() {
+        let file = gltf::Gltf::from_slice(include_bytes!("../../../toast.glb")).unwrap();
+        let skin = file.meshes().flat_map(|m| m.primitives())
+            .find(|p| p.material().name() == Some("M_Skin")).unwrap();
+        let read = skin.reader(|_| file.blob.as_deref());
+        let grip: Vec<_> = read.read_positions().unwrap().map(Vec3::from).collect();
+        let poses: Vec<Vec<_>> = read.read_morph_targets().map(|(delta, _, _)| {
+            delta.unwrap().zip(&grip).map(|(d, p)| *p + Vec3::from(d)).collect()
+        }).collect();
+        let [support, lift, guide, touch] = poses.as_slice() else { panic!("missing hand shapes") };
+        for weight in [0., UNFURL, 1.] {
+            // The wooden handle has a radius of about 0.10. Allow soft
+            // contact with the pads but keep them out of the core.
+            let radius = grip.iter().zip(guide).map(|(a, b)| a.lerp(*b, weight))
+                .filter(|p| (-0.48..0.34).contains(&p.x))
+                .map(|p| p.y.hypot(p.z)).fold(f32::MAX, f32::min);
+            assert!((0.065..0.11).contains(&radius), "grip radius {radius}");
+        }
+        let palm = Toast::support(Mat4::IDENTITY);
+        let pads: Vec<_> = support.iter().map(|&p| palm.transform_point3(p)).collect();
+        assert!(pads.iter().any(|p| p.x < 0.7 && (p.y + 0.17).abs() < 0.01));
+        assert!(pads.iter().any(|p| p.z < 0.74 && p.x < 0.9 && p.y.abs() < 0.01));
+        let mut v = Toast::new(0., 1.03, 10.5, 1.6, 0., 0., false);
+        for frame in 0..=45 {
+            v.t = LIFT + frame as f32 / 60.;
+            let (hand, pose) = v.pickup();
+            let local = v.board().inverse() * hand;
+            for (a, b) in touch.iter().zip(lift) {
+                let p = local.transform_point3(*a * pose.w + *b * pose.z);
+                assert!(p.y >= -0.005, "finger below the board surface at {}s: {p:?}", v.t);
+            }
         }
     }
 

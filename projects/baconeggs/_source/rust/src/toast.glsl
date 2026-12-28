@@ -103,10 +103,20 @@ vec3 timber(float grain, float moon, float fire){
     wood *= 1. - 0.33*cut(0.75,lines) - 0.18*cut(0.56,k);
     wood += vec3(0.11,0.06,0.019)*cut(0.92,-lines);
     if (uPart < 1.5) {
-        float edge = length(vL.xz*vec2(1.32,1.71));
-        float ao = (1. - smoothstep(0.84,1.23,edge))*uBoard;
-        wood *= 1. - 0.63*ao;
-        wood *= 0.82 + 0.18*cut(-0.023,vL.y);
+        // The rounded rim uses the same corner centres as the slab.
+        vec2 q = abs(vL.xz - vec2(0.0535,-0.028)) - vec2(0.8175,0.630);
+        float edge = 0.166 - (length(max(q,0.)) + min(max(q.x,q.y),0.));
+        float top = smoothstep(-0.022,-0.003,vL.y);
+        float bevel = hair(vL.y,-0.012,0.008);
+        float groove = hair(edge,0.082,0.009);
+        vec2 cutFace = vL.xz + vec2(0.01,0.047);
+        vec2 radius = vec2(0.733,0.555)*vec2(1.+0.032*uSeed,1.-0.066*uSeed);
+        vec2 footprint = pow(abs(cutFace/radius),vec2(3.4));
+        float contact = (1.-smoothstep(0.77,1.86,footprint.x + footprint.y))*uBoard;
+        float thumb = 1.-smoothstep(0.04,0.19,length(vL.xz - vec2(0.805,0.701)));
+        wood *= mix(vec3(0.55,0.43,0.38),vec3(1.08,1.06,1.),top);
+        wood += vec3(0.19,0.083,0.022) * (bevel + 0.53*hair(edge,0.066,0.006));
+        wood *= (1.-0.46*groove)*(1.-0.68*contact)*(1.-0.53*thumb);
     } else {
         wood *= vec3(0.72,0.47,0.43);
     }

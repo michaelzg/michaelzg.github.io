@@ -1,5 +1,5 @@
 //! The hands are modeled at the same scale as the hiker's boots. Only skin and
-//! nails have shape keys. The three poses share topology, paint, ink and shadows.
+//! nails have shape keys. All hand poses share topology, paint, ink and shadows.
 
 use web_sys::WebGl2RenderingContext as GL;
 
@@ -33,8 +33,10 @@ pub fn load(gl: &GL, bytes: &[u8], props: &[&str]) -> Result<Vec<Piece>, String>
                 .read_morph_targets()
                 .filter_map(|(p, n, _)| Some((p?.flatten().collect(), n?.flatten().collect())))
                 .collect();
-            if part < 2. && keys.len() != 2 {
-                return Err("missing grip or release pose".into());
+            // Golden Brown also has a guiding index and a pre-lift grip.
+            let hand_keys = if props.is_empty() { 2 } else { 4 };
+            if part < 2. && keys.len() != hand_keys {
+                return Err(format!("expected {hand_keys} camper hand shapes, found {}", keys.len()));
             }
             let mut attrs = vec![(0, 3, &pos[..]), (1, 3, &nrm[..]), (2, 2, &uv[..])];
             for (i, (dp, dn)) in keys.iter().enumerate() {

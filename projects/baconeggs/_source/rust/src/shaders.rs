@@ -43,16 +43,25 @@ vec3 hash3(vec2 p){
 /// 5 a hand whose fingers curl (0 open, 1 shut);
 /// 6 fur that stands on end (how far).
 /// 7 camper's fingers (release, handedness), 8 a split (collapse, age, seed).
+/// 9 toast hand (board or utensil, lifted crust, thumb on crust).
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
 layout(location=3) in vec3 aOpen; layout(location=4) in vec3 aOpenN;
 layout(location=5) in vec3 aRelease; layout(location=6) in vec3 aReleaseN;
+layout(location=7) in vec3 aGuide; layout(location=8) in vec3 aGuideN;
+layout(location=9) in vec3 aTouch; layout(location=10) in vec3 aTouchN;
 uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
 uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 7.5) {
+  if (uDeform.x > 8.5) {
+    // Support and guide are mutually exclusive. The last two weights
+    // move the fingertips from beside the crust to beneath it.
+    float board = max(0.,uDeform.y), guide = max(0.,-uDeform.y);
+    p += aOpen*board + aGuide*guide + aRelease*uDeform.z + aTouch*uDeform.w;
+    n = normalize(n + aOpenN*board + aGuideN*guide + aReleaseN*uDeform.z + aTouchN*uDeform.w);
+  } else if (uDeform.x > 7.5) {
     // Uneven sections yield in succession from the heart out to the ends.
     float edge = abs(p.x)*0.25 + 0.075*sin(p.x*13.0 + p.z*7.0) + 0.045*sin(p.x*37.0);
     float down = smoothstep(0.0, 0.40, uDeform.y*1.23 - edge - 0.13);

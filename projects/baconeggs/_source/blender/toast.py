@@ -20,45 +20,86 @@ OUT = os.path.normpath(os.path.join(HERE, "..", "..", "toast.glb"))
 
 
 def hands():
-    # The sleeve is cut on the same pattern as for the log, now with the
-    # forearm running along the handle. The thumb wraps opposite the fingers.
-    camper.WRIST = Vector((0.59, 0.23, -0.11))
+    # Keep the same wrist seam for all five poses. Each digit runs from
+    # the knuckle through two joints and the pad to the end of the nail.
+    camper.WRIST = Vector((0.535, 0.206, -0.116))
     camper.ALONG = Vector((1, 0, 0))
     camper.UP = Vector((0, 1, 0))
     camper.FRONT = Vector((0, 0, 1))
-    grip = []
-    for i in range(4):
-        x = -0.253 + 0.17 * i
-        grip.append([
-            (x - 0.032, 0.209 - 0.014*i, -0.040 + 0.046*i),
-            (x - 0.034, 0.038 - 0.032*i, 0.199 - 0.010*i),
-            (x - 0.020, -0.156, 0.119 - 0.014*i),
-            (x + 0.003, -0.181 + 0.011*i, -0.050 + 0.018*i),
-            (x + 0.029, -0.131 + 0.008*i, -0.109 + 0.022*i),
-        ])
-    grip.append([(0.31, 0.26, -0.304), (0.103, 0.15, -0.22), (-0.09, 0.031, -0.21),
-                 (-0.24, -0.038, -0.206), (-0.311, -0.05, -0.198)])
-    # Flat palm under the board and fingers under the overhanging crust.
-    palm, pinch = [], []
-    for i in range(4):
-        z = -0.325 + 0.166*i
-        tip = [-0.66, -0.74, -0.67, -0.49][i]
-        palm.append([(-0.068, 0.17, z), (-0.36, 0.149, z), (tip + 0.17, 0.125, z),
-                     (tip + 0.057, 0.114, z), (tip, 0.09, z)])
-        pinch.append([(-0.04, 0.048, z), (-0.319, -0.086, z), (tip + 0.17, -0.211, z),
-                      (tip + 0.06, -0.188, z), (tip, -0.169, z)])
-    palm.append([(0.32, 0.19, -0.356), (0.191, 0.098, -0.464), (0.102, -0.063, -0.459),
-                 (-0.014, -0.151, -0.316), (-0.089, -0.121, -0.216)])
-    pinch.append([(0.28, 0.18, -0.355), (0.055, 0.221, -0.379), (-0.221, 0.243, -0.338),
-                  (-0.478, 0.202, -0.250), (-0.581, 0.169, -0.189)])
-    camper.OPEN = palm
-    # Both secondary poses have extended fingers, with nails toward the back.
-    rest = camper.hand(palm)
-    camper.OPEN = pinch
-    lift = camper.hand(pinch)
+
+    # The handle crosses the palm on a diagonal. Hook the index over
+    # the ferrule, wrap the middle fingers and tuck the little finger in.
+    grip = [
+        [(-0.248, 0.206, -0.053), (-0.317, 0.089, 0.181), (-0.314, -0.110, 0.148),
+         (-0.254, -0.181, 0.026), (-0.227, -0.173, -0.042)],
+        [(-0.106, 0.212, 0.052), (-0.136, 0.010, 0.204), (-0.119, -0.158, 0.102),
+         (-0.068, -0.176, -0.046), (-0.046, -0.125, -0.111)],
+        [(0.055, 0.184, 0.125), (0.033, -0.045, 0.190), (0.055, -0.179, 0.068),
+         (0.094, -0.157, -0.066), (0.104, -0.115, -0.116)],
+        [(0.211, 0.133, 0.158), (0.189, -0.071, 0.171), (0.210, -0.170, 0.061),
+         (0.235, -0.156, -0.043), (0.240, -0.123, -0.085)],
+        [(0.279, 0.205, -0.324), (0.096, 0.115, -0.245), (-0.140, 0.043, -0.209),
+         (-0.272, 0.040, -0.171), (-0.348, 0.059, -0.113)],
+    ]
+
+    # The wrist angles in from the near corner. Cup the fingers under
+    # the board and turn the thumb over its edge, clear of the toast.
+    palm = [
+        [(-0.095, 0.159, -0.231), (-0.339, 0.132, -0.210), (-0.518, 0.082, -0.176),
+         (-0.611, 0.059, -0.141), (-0.668, 0.057, -0.128)],
+        [(-0.143, 0.167, -0.066), (-0.437, 0.126, -0.008), (-0.601, 0.074, 0.054),
+         (-0.712, 0.052, 0.093), (-0.762, 0.058, 0.117)],
+        [(-0.103, 0.190, 0.109), (-0.388, 0.139, 0.188), (-0.536, 0.078, 0.267),
+         (-0.623, 0.052, 0.322), (-0.674, 0.065, 0.353)],
+        [(-0.036, 0.186, 0.254), (-0.242, 0.118, 0.339), (-0.356, 0.064, 0.432),
+         (-0.397, 0.053, 0.509), (-0.422, 0.064, 0.547)],
+        [(0.318, 0.151, -0.333), (0.239, -0.021, -0.416), (0.114, -0.193, -0.433),
+         (-0.052, -0.268, -0.379), (-0.132, -0.254, -0.329)],
+    ]
+
+    # Pick up the crust with thumb and first two fingers. The free
+    # fingers fall back toward the palm rather than spearing the toast.
+    pinch = [
+        [(-0.108, 0.081, -0.207), (-0.248, -0.090, -0.130), (-0.391, -0.176, -0.089),
+         (-0.519, -0.184, -0.074), (-0.578, -0.161, -0.069)],
+        [(-0.078, 0.098, -0.031), (-0.193, -0.119, 0.057), (-0.361, -0.196, 0.099),
+         (-0.494, -0.183, 0.128), (-0.566, -0.152, 0.131)],
+        [(0.020, 0.095, 0.113), (-0.044, -0.113, 0.215), (0.044, -0.230, 0.189),
+         (0.147, -0.224, 0.117), (0.178, -0.188, 0.082)],
+        [(0.118, 0.091, 0.222), (0.085, -0.078, 0.314), (0.146, -0.185, 0.284),
+         (0.231, -0.173, 0.203), (0.257, -0.138, 0.175)],
+        [(0.269, 0.203, -0.355), (0.066, 0.235, -0.341), (-0.183, 0.268, -0.290),
+         (-0.401, 0.208, -0.187), (-0.512, 0.149, -0.133)],
+    ]
+    # The forefinger rests along the ferrule when spreading butter.
+    guided = list(grip)
+    guided[0] = [(-0.248, 0.206, -0.053), (-0.427, 0.199, 0.018), (-0.541, 0.162, 0.027),
+                 (-0.609, 0.128, 0.022), (-0.658, 0.103, 0.018)]
+    guided[4] = [(0.279, 0.205, -0.324), (0.041, 0.143, -0.237), (-0.199, 0.067, -0.191),
+                 (-0.351, 0.017, -0.173), (-0.419, 0.008, -0.139)]
+    guide = camper.hand(guided, index_back=[(0, 1, -0.1)] * 5)
+
+    # Before lift the fingertips land on the board beside the slice.
+    # They can only reach the underside when the edge starts to rise.
+    touch = [
+        [(-0.064, 0.157, -0.202), (-0.216, 0.060, -0.143), (-0.274, -0.029, -0.106),
+         (-0.299, -0.056, -0.096), (-0.342, -0.058, -0.084)],
+        [(-0.039, 0.188, -0.028), (-0.168, 0.078, 0.055), (-0.247, -0.024, 0.095),
+         (-0.299, -0.059, 0.115), (-0.334, -0.045, 0.123)],
+        [(0.029, 0.196, 0.135), (-0.049, 0.068, 0.237), (-0.024, -0.038, 0.215),
+         (0.056, -0.052, 0.153), (0.106, -0.021, 0.126)],
+        [(0.129, 0.177, 0.251), (0.096, 0.047, 0.327), (0.126, -0.027, 0.275),
+         (0.197, -0.009, 0.214), (0.223, 0.028, 0.192)],
+        pinch[4],
+    ]
+    reach = camper.hand(touch, opened=True)
+    rest = camper.hand(palm, opened=True, thumb_back=[
+        (0, 0.1, -1), (0, -0.2, -1), (0, -0.66, -1), (0, -1, -0.51), (0, -1, -0.25)
+    ])
+    lift = camper.hand(pinch, opened=True)
     base = None
-    for name, a, b, c in zip(("Skin", "Nail"), camper.hand(grip), rest, lift):
-        base = camper.bake(a.build(name, Open=b, Release=c), base)
+    for name, fist, board, raised, knife, crust in zip(("Skin", "Nail"), camper.hand(grip), rest, lift, guide, reach):
+        base = camper.bake(fist.build(name, Open=board, Release=raised, Guide=knife, Touch=crust), base)
     camper.sleeve()
 
 
@@ -128,26 +169,26 @@ def bread():
 
 
 def board():
-    edge = outline([
-        (-0.98, 0.53), (-0.997, -0.442), (-0.945, -0.668), (-0.804, -0.738),
-        (-0.15, -0.752), (0.208, -0.729), (0.361, -0.563), (0.377, 0.206),
-        (0.441, 0.343), (0.892, 0.394), (1.112, 0.444), (1.127, 0.658),
-        (0.995, 0.755), (0.433, 0.726), (-0.22, 0.746), (-0.817, 0.726),
-    ], 5)
-    s = Surface()
+    # A solid slab with quarter-round corners and a small eased edge.
+    # Inset each ring from the same centres so the bevel stays even.
+    slab = Surface()
     row = None
-    for y, trim in [(-0.134, 0.031), (-0.131, 0.014), (-0.112, 0), (-0.021, 0), (-0.007, 0.009), (0, 0.023)]:
+    for y, inset in [(-0.17, 0.033), (-0.164, 0.016), (-0.143, 0), (-0.032, 0),
+                     (-0.014, 0.006), (-0.004, 0.018), (0, 0.032)]:
         new = []
-        for k, p in enumerate(edge):
-            dx, dz = (edge[(k+1) % len(edge)] - edge[k-1]).normalized()
-            new.append(s.point((p.x - dz*trim, y, p.y + dx*trim)))
-        if row is not None:
-            s.bridge(row, new)
+        for i, (cx, cz) in enumerate([(0.871, 0.602), (-0.764, 0.602),
+                                       (-0.764, -0.658), (0.871, -0.658)]):
+            for j in range(9):
+                a = (i + j / 8) * TAU / 4
+                r = 0.166 - inset
+                new.append(slab.point((cx + r * math.cos(a), y, cz + r * math.sin(a))))
+        if row:
+            slab.bridge(row, new)
         else:
-            s.faces.append(tuple(new))
+            slab.faces.append(tuple(new))
         row = new
-    s.faces.append(tuple(row))
-    s.build("Board")
+    slab.faces.append(tuple(row))
+    slab.build("Board")
 
 
 def lathe(s, rows, material, seg=20):

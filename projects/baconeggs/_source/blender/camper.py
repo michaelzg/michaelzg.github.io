@@ -82,12 +82,14 @@ OPEN = [
 ]
 
 
-def digit(skin, nails, root, i, pose):
+def digit(skin, nails, root, i, pose, opened, directions=None):
     """Loft over the phalanges with a slight swell over each joint and a flattened nail bed."""
     pts = list(map(Vector, pose[i]))
     thumb = i == 4
     radius = [0.085, 0.087, 0.08, 0.069, 0.102][i]
-    if pose is OPEN:
+    if directions is not None:
+        back = list(map(Vector, directions))
+    elif opened:
         back = [Vector((0, 1, -0.1 if not thumb else -1))] * 5
     elif pose is RELEASE and not thumb:
         back = [Vector((0, math.cos(a), math.sin(a))) for a in (0.27, 0.31, 0.55, 0.88, 1.1)]
@@ -163,9 +165,8 @@ def digit(skin, nails, root, i, pose):
         prev = row
 
 
-def hand(pose):
+def hand(pose, *, opened=False, thumb_back=None, index_back=None):
     skin, nails = Surface(), Surface()
-    opened = pose is OPEN
     mcp = [Vector(finger[0]) for finger in pose[:4]]
     # The palm has eight spans on each side, plus two on each edge. Three shared webs split
     # its last ring into four separate loops for the fingers, without seams or intersections.
@@ -226,9 +227,9 @@ def hand(pose):
     for i in range(4):
         j = 2 * i
         root = [webs[i], loop[j + 1], loop[j + 2], loop[j + 3], webs[i + 1], loop[-j - 3], loop[-j - 2], loop[-j - 1]]
-        digit(skin, nails, root, i, pose)
+        digit(skin, nails, root, i, pose, opened, index_back if i == 0 else None)
     thumb = [rings[j][k] for j, k in [(2, 0), (2, 1), (3, 1), (4, 1), (4, 0), (4, -1), (3, -1), (2, -1)]]
-    digit(skin, nails, thumb, 4, pose)
+    digit(skin, nails, thumb, 4, pose, opened, thumb_back)
     return skin, nails
 
 
@@ -330,7 +331,9 @@ def bake(ob, surfaces=None):
     meshes["Grip"].name = name
     ob = node(name, (0, 0, 0), mesh=meshes["Grip"])
     ob.shape_key_add(name="Grip")
-    for label in ("Open", "Release"):
+    for label in meshes:
+        if label == "Grip":
+            continue
         key = ob.shape_key_add(name=label)
         key.value = 0.0
         for v, p in zip(key.data, meshes[label].vertices):
@@ -341,7 +344,7 @@ def bake(ob, surfaces=None):
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     base = None
-    for name, grip, opened, release in zip(("Skin", "Nail"), hand(GRIP), hand(OPEN), hand(RELEASE)):
+    for name, grip, opened, release in zip(("Skin", "Nail"), hand(GRIP), hand(OPEN, opened=True), hand(RELEASE)):
         base = bake(grip.build(name, Open=opened, Release=release), base)
     sleeve()
     bpy.ops.export_scene.gltf(
