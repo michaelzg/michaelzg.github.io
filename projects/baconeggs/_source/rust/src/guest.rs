@@ -8,6 +8,7 @@ use crate::firewood::{self, Gift};
 use crate::hiker::Visit;
 use crate::smooth;
 use crate::thief::Raid;
+use crate::toast::{self, Toast};
 
 /// Height of the bare earth (GROUND in campfire.py).
 pub const GROUND: f32 = -0.67;
@@ -15,6 +16,7 @@ pub const GROUND: f32 = -0.67;
 /// Something that just happened, for the scene to react to.
 pub enum Cue {
     Foley(u32),
+    Crumbs(Vec3),
     Cinders { at: Vec3, landing: bool },
     /// His first, too-loud reply and the two small lights that follow.
     Breath,
@@ -71,10 +73,20 @@ pub enum Guest {
     Thief(Raid),
     Firefly(Reply),
     Firewood(Gift),
+    Toast(Toast),
 }
 
 /// How many kinds there are, in the order the page numbers its buttons.
-pub const KINDS: usize = 4;
+pub const KINDS: usize = 5;
+
+/// The log can still be burning when the camper comes back for breakfast.
+pub fn choose(random: f32, last: [Option<usize>; 2], wood: bool, toast: bool) -> usize {
+    let mut options = [0, 1, 2, firewood::KIND, toast::KIND];
+    if !wood { options[3] = toast::KIND; }
+    let count = 3 + usize::from(wood) + usize::from(toast);
+    let i = (random * count as f32) as usize % count;
+    if last == [Some(options[i]); 2] { options[(i + 1) % count] } else { options[i] }
+}
 
 macro_rules! each {
     ($me:expr, $v:ident => $do:expr) => {
@@ -83,6 +95,7 @@ macro_rules! each {
             Guest::Thief($v) => $do,
             Guest::Firefly($v) => $do,
             Guest::Firewood($v) => $do,
+            Guest::Toast($v) => $do,
         }
     };
 }
@@ -94,6 +107,7 @@ impl Guest {
             Guest::Thief(_) => 1,
             Guest::Firefly(_) => 2,
             Guest::Firewood(_) => firewood::KIND,
+            Guest::Toast(_) => toast::KIND,
         }
     }
 
@@ -130,7 +144,7 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.dir,
             Guest::Thief(_) => -1.0,
-            Guest::Firefly(_) | Guest::Firewood(_) => 1.0,
+            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) => 1.0,
         }
     }
 
@@ -140,6 +154,7 @@ impl Guest {
             Guest::Hiker(v) => v.hand(side),
             Guest::Thief(v) => v.hand(side),
             Guest::Firefly(v) => v.hand(side),
+            Guest::Toast(v) => v.hand(side),
             Guest::Firewood(_) => None, // Both arms work together on the split.
         }
     }
@@ -150,8 +165,13 @@ impl Guest {
             Guest::Hiker(v) => v.stone().0,
             Guest::Firefly(v) => v.ember().truncate(),
             Guest::Firewood(_) => Vec3::ZERO,
+            Guest::Toast(v) => v.right(),
             Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
         }
+    }
+
+    pub fn toast(&self) -> Option<&Toast> {
+        if let Guest::Toast(v) = self { Some(v) } else { None }
     }
 
     pub fn firewood(&self) -> Option<&Gift> {

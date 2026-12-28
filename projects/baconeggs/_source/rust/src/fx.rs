@@ -100,6 +100,16 @@ impl Fx {
         self.sparks(at, n / 2 + 2, 0.9);
     }
 
+    /// Loose flakes of crust drop off as the camper lifts the toast away.
+    pub fn crust(&mut self, at: Vec3) {
+        for _ in 0..7 {
+            let v = Vec3::new(self.rng.range(-0.36, 0.31), self.rng.range(-0.5, 0.13), self.rng.range(0.11, 0.35));
+            let (life, size) = (self.rng.range(0.44, 0.76), self.rng.range(0.018, 0.035));
+            let col = Vec4::new(1., self.rng.range(0.34,0.72), 0.18, 1.);
+            self.push(at, v, life, size, col, col * 0.55, 7.3, 0.2, false);
+        }
+    }
+
     /// Grit and small stones jumping off the ground, thrown mostly one way.
     pub fn grit(&mut self, at: Vec3, way: Vec3, n: usize, weight: f32) {
         for i in 0..n {

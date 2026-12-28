@@ -5,7 +5,7 @@ use web_sys::WebGl2RenderingContext as GL;
 
 use crate::{gfx, Piece};
 
-pub fn load(gl: &GL, bytes: &[u8]) -> Result<Vec<Piece>, String> {
+pub fn load(gl: &GL, bytes: &[u8], props: &[&str]) -> Result<Vec<Piece>, String> {
     let file = gltf::Gltf::from_slice(bytes).map_err(|e| e.to_string())?;
     let blob = file.blob.as_deref().ok_or("camper has no binary chunk")?;
     let mut pieces = Vec::new();
@@ -18,6 +18,10 @@ pub fn load(gl: &GL, bytes: &[u8]) -> Result<Vec<Piece>, String> {
                 Some("M_Cuff") => 3.,
                 Some("M_Piping") => 4.,
                 Some("M_Stitch") => 5.,
+                Some(name) => {
+                    let Some(i) = props.iter().position(|&n| n == name) else { continue };
+                    6. + i as f32
+                }
                 _ => continue,
             };
             let read = p.reader(|b| (b.index() == 0).then_some(blob));
@@ -40,8 +44,8 @@ pub fn load(gl: &GL, bytes: &[u8]) -> Result<Vec<Piece>, String> {
             pieces.push(Piece { mesh: gfx::mesh(gl, &attrs, Some(&idx)), part });
         }
     }
-    if pieces.is_empty() {
-        return Err("empty camper model".into());
+    if (0..6 + props.len()).any(|i| !pieces.iter().any(|p| p.part == i as f32)) {
+        return Err("incomplete camper model".into());
     }
     Ok(pieces)
 }

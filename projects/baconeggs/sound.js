@@ -1,14 +1,19 @@
 // Sound is opt-in on every visit. Only the fader positions persist.
 const levels = ['music', 'camp', 'action', 'rainVolume'];
-const files = ['night', 'fire', 'skillet', 'moments', 'firewood'];
+const files = ['night', 'fire', 'skillet', 'moments', 'firewood', 'toast'];
 
 // One-second cells in moments.mp3, in the bit order of Rust's sound module.
 // Launch, pan, catch, bite, gulp, egg, bacon, boot, kick, stone, paws, tug,
 // flare, landing. The last four cells alternate with their first takes.
 // Firewood uses 1.5-second cells in its own file, starting at cue bit 16.
 // Sleeve, charcoal, wood, embers, ignition, sigh and a second sleeve rustle.
-const FIREWOOD = 16;
-const alternate = { 7: 14, 5: 15, 3: 16, 10: 17, [FIREWOOD]: 6 };
+// Toast uses the same cell width for crackle, crumb, board, knife stroke,
+// knife down and lifting the bread, followed by four alternate takes.
+const FIREWOOD = 16, TOAST = 22;
+const takes = {
+  3: [16], 5: [15], 7: [14], 10: [17], [FIREWOOD]: [6],
+  [TOAST]: [6], [TOAST + 1]: [7], [TOAST + 3]: [8, 9],
+};
 
 // These are cue bits, separate from the alternate takes in moments.mp3.
 const PUFF = 14, PULSE = 15;
@@ -168,7 +173,7 @@ function createMixer(app, partial) {
     if (!response.ok) throw Error(name + ' ' + response.status);
     const buffer = await context.decodeAudioData(await response.arrayBuffer());
     if (weatherFiles.includes(name)) return weather.add(name, buffer);
-    if (name === 'moments' || name === 'firewood') {
+    if (name === 'moments' || name === 'firewood' || name === 'toast') {
       effects[name] = buffer;
       return;
     }
@@ -206,23 +211,25 @@ function createMixer(app, partial) {
   function play(index) {
     if (index === DROP) return track(weather.impact());
     const soft = index === PUFF || index === PULSE;
-    const wood = index >= FIREWOOD;
+    const start = index >= TOAST ? TOAST : index >= FIREWOOD ? FIREWOOD : 0;
     const buffer = soft ? (reply[index] ??= replySound(context, index === PUFF))
-                        : wood ? effects.firewood : effects.moments;
+                        : start === TOAST ? effects.toast : start === FIREWOOD ? effects.firewood : effects.moments;
     if (!buffer) return;
     const last = previous.get(index);
     // Multiple sparks or paws can land in very quick succession.
     if (last && context.currentTime - last.time < 0.12) return;
-    const first = wood ? index - FIREWOOD : index;
-    const slot = last?.slot === first ? alternate[index] ?? first : first;
-    previous.set(index, { slot, time: context.currentTime });
+    const first = index - start;
+    const options = takes[index];
+    const take = ((last?.take ?? -1) + 1) % (1 + (options?.length ?? 0));
+    const slot = take ? options[take - 1] : first;
+    previous.set(index, { take, time: context.currentTime });
     const source = context.createBufferSource();
     source.buffer = buffer;
     if (!soft) source.playbackRate.value = 0.94 + Math.random() * 0.12;
     source.connect(channels.action);
     track(source);
     if (soft) source.start();
-    else if (wood) source.start(0, 1.5 * slot, 1.46);
+    else if (start) source.start(0, 1.5 * slot, 1.46);
     else source.start(0, slot, 0.96);
   }
 

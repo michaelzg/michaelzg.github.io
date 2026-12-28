@@ -301,6 +301,9 @@ export class App {
         const ret = wasm.app_rain_intensity(this.__wbg_ptr);
         return ret;
     }
+    toast_unavailable() {
+        wasm.app_toast_unavailable(this.__wbg_ptr);
+    }
     camper_unavailable() {
         wasm.app_camper_unavailable(this.__wbg_ptr);
     }
@@ -373,11 +376,22 @@ export class App {
         return ret;
     }
     /**
-     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood). They come at once, or as soon as the fire is free.
+     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast). They come at once, or as soon as the fire is free.
      * @param {number} kind
      */
     send_for(kind) {
         wasm.app_send_for(this.__wbg_ptr, kind);
+    }
+    /**
+     * @param {Uint8Array} glb
+     */
+    add_toast(glb) {
+        const ptr0 = passArray8ToWasm0(glb, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.app_add_toast(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
 }
 

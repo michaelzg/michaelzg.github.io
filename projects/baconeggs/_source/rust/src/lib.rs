@@ -19,6 +19,7 @@ mod rain;
 mod shaders;
 mod tarp;
 mod thief;
+mod toast;
 mod weather;
 
 #[cfg(test)]
@@ -145,7 +146,7 @@ impl Pose {
     // The sleeve can approach from either side. The second hand also
     // reflects the mesh in the vertex shader to turn the thumb inward.
     fn winding(&self) -> u32 {
-        if self.model.determinant() * self.deform.z < 0. { GL::CW } else { GL::CCW }
+        if self.model.determinant() * (if self.deform.x == 7. { self.deform.z } else { 1. }) < 0. { GL::CW } else { GL::CCW }
     }
 
     fn send(&self, u: &gfx::U) {
@@ -353,6 +354,12 @@ mod sound {
     pub const EMBER: u32 = 1 << 19;
     pub const KINDLE: u32 = 1 << 20;
     pub const SIGH: u32 = 1 << 21;
+    pub const CRACKLE: u32 = 1 << 22;
+    pub const CRUMBS: u32 = 1 << 23;
+    pub const BOARD: u32 = 1 << 24;
+    pub const SCRAPE: u32 = 1 << 25;
+    pub const SET_DOWN: u32 = 1 << 26;
+    pub const LIFT: u32 = 1 << 27;
     pub const DROP: u32 = 1 << 28;
 
     pub fn pan(from: f32, to: f32, duration: f32) -> u32 {
@@ -626,6 +633,7 @@ pub struct App {
     // ---- things that happen by themselves
     visitors: Option<Visitors>,
     camper: Vec<Piece>,
+    toast: Option<(Vec<Piece>, Prog)>,
     beds: [firewood::Bed; 2],
     visit: Option<Guest>,
     /// How often each kind has come, which two came last, and the one that has been sent for.
@@ -1020,6 +1028,7 @@ impl App {
             i_body,
             visitors: None,
             camper: Vec::new(),
+            toast: None,
             beds: [firewood::Bed::new(get("Log1")?), firewood::Bed::new(get("Log2")?)],
             visit: None,
             visits: [0; guest::KINDS],
@@ -1192,7 +1201,7 @@ impl App {
     }
 
     pub fn add_camper(&mut self, glb: &[u8]) -> Result<(), JsValue> {
-        self.camper = camper::load(&self.gl, glb).map_err(err)?;
+        self.camper = camper::load(&self.gl, glb, &[]).map_err(err)?;
         Ok(())
     }
 
@@ -1200,7 +1209,18 @@ impl App {
         if self.sent_for == Some(firewood::KIND) { self.sent_for = None; }
     }
 
-    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood). They come at once, or as soon as the fire is free.
+    pub fn add_toast(&mut self, glb: &[u8]) -> Result<(), JsValue> {
+        let kit = camper::load(&self.gl, glb, &toast::PARTS).map_err(err)?;
+        let paint = gfx::program(&self.gl, "toast", &shaders::cel_vs(), &shaders::toast_fs()).map_err(err)?;
+        self.toast = Some((kit, paint));
+        Ok(())
+    }
+
+    pub fn toast_unavailable(&mut self) {
+        if self.sent_for == Some(toast::KIND) { self.sent_for = None; }
+    }
+
+    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast). They come at once, or as soon as the fire is free.
     pub fn send_for(&mut self, kind: usize) {
         if kind < guest::KINDS && self.on_stage() != kind as i32 {
             self.sent_for = Some(kind);
@@ -1582,6 +1602,10 @@ impl App {
             } else if self.mender == Some(a) {
                 if let Some(Guest::Firefly(v)) = &self.visit {
                     (arm.d, arm.p) = v.fingers();
+                } else if let Some(Guest::Toast(v)) = &self.visit {
+                    arm.d = v.fingers();
+                    arm.p = v.right();
+                    arm.q = arm.p.cross(arm.d);
                 }
             }
         }
@@ -1744,12 +1768,16 @@ impl App {
 
     fn angles(&self) -> Vec2 {
         let offset = self.visit.as_ref().and_then(Guest::firewood).map_or(Vec2::ZERO, |v| v.camera());
-        Vec2::new(self.theta + offset.x, (self.phi + offset.y).clamp(PHI.0, PHI.1))
+        let pitch = self.visit.as_ref().and_then(Guest::toast).map_or(0., |v| v.pitch());
+        Vec2::new(self.theta + offset.x, (self.phi + offset.y + pitch).clamp(PHI.0, PHI.1))
     }
 
     fn visit_framing(&self) -> (Vec3, f32) {
         let Some(v) = &self.visit else { return (self.target, self.radius) };
         let k = v.wide();
+        if let Guest::Toast(toast) = v {
+            return toast.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
+        }
         if let Guest::Firewood(gift) = v {
             // Frame the ring from the initial zoom, leaving later pinch and wheel changes live.
             let room = if self.size.w < self.size.h { 11.35 } else { DEFAULT_RADIUS };
@@ -1804,7 +1832,7 @@ impl App {
         self.step_visit(dt);
         let free = self.visit.is_none() && !self.snack_on && !self.refill_on && self.after_flip.is_none()
             && t - self.saute_t > self.toss_dur + 2. && self.pointers.is_empty();
-        let camper_free = !self.camper.is_empty() && !matches!(self.visit, Some(Guest::Firewood(_)));
+        let camper_free = !self.camper.is_empty() && !matches!(self.visit, Some(Guest::Firewood(_) | Guest::Toast(_)));
         self.pending_sounds |= self.weather.step(dt, self.theta, free, camper_free);
         self.pending_sounds |= self.rain.step(dt, &mut self.weather, &self.nodes, free);
         let gift = self.visit.as_ref().and_then(Guest::firewood);
@@ -1823,9 +1851,10 @@ impl App {
 
         // he follows you round the fire, a beat late, and turns toward whatever is going on
         let reply = self.visit.as_ref().and_then(Guest::firefly);
+        let toast = self.visit.as_ref().and_then(Guest::toast);
         let aside = self.visit.as_ref().map_or(0.0, |v| {
             let side = reply.map_or(theta.cos(), |r| r.focus().normalize().dot(self.face.r));
-            0.30 * v.turn() * side
+            0.30 * v.turn() * toast.map_or(side, |v| v.right().dot(self.face.r))
         });
         let away = theta + aside - self.head;
         self.head += away * (1.0 - (-3.2 * dt).exp());
@@ -1855,6 +1884,7 @@ impl App {
             .map(|a| Vec3::new(a.side * 0.05, 0.03, 0.05))
             .fold(Vec3::ZERO, |a, b| a + b)
             + reply.map_or(Vec3::ZERO, |v| v.lean())
+            + toast.map_or(Vec3::ZERO, |v| v.lean())
             + self.mender.map_or(Vec3::ZERO, |a| self.face.r * self.arms[a].side * 0.16 * self.arms[a].ext);
         let lean_goal = lean_goal - Vec3::Y * 0.084 * self.weather.settle;
         self.lean = self.lean.lerp(lean_goal, 1.0 - 0.02f32.powf(dt));
@@ -1933,6 +1963,10 @@ impl App {
         }
         if let Some(v) = gift {
             self.lid = v.lid();
+            self.mumble = 0.;
+        }
+        if let Some(v) = toast {
+            self.lid = self.lid.min(v.lid());
             self.mumble = 0.;
         }
         self.mumble_phase += dt * (1.2 + 9.0 * self.mumble + 4.0 * self.expr.wave);
@@ -2022,6 +2056,9 @@ impl App {
             _ => {}
         }
         if let Some(v) = self.visit.as_ref().and_then(Guest::firewood).filter(|_| look.is_some()) {
+            v.expression(&mut goal);
+        }
+        if let Some(v) = self.visit.as_ref().and_then(Guest::toast).filter(|_| look.is_some()) {
             v.expression(&mut goal);
         }
         if free && (self.weather.glance.is_some() || self.weather.settle > 0.) {
@@ -2374,9 +2411,7 @@ impl App {
             None if t > self.next_visit && quiet && !self.weather.opening() => {
                 // Give automatic gifts time to burn. An explicit request can always feed the fire early.
                 let ready = !self.camper.is_empty() && self.beds.iter().all(|b| b.split.is_none_or(|s| s.age >= firewood::LIFE));
-                let count = if ready { guest::KINDS } else { firewood::KIND };
-                let k = (self.rng.next() * count as f32) as usize % count;
-                if self.last_two == [Some(k); 2] { (k + 1) % count } else { k }
+                guest::choose(self.rng.next(), self.last_two, ready, self.toast.is_some())
             }
             None => return,
         };
@@ -2388,6 +2423,13 @@ impl App {
             1 => self.start_raid(),
             2 => {
                 self.begin(Guest::Firefly(firefly::Reply::new(&self.perches, self.theta, self.visits[2], self.reduced)));
+                true
+            }
+            toast::KIND if self.toast.is_some() => {
+                let seed = self.rng.range(-1., 1.);
+                let pause = self.rng.range(-0.29, 0.29);
+                let aspect = self.size.w as f32 / self.size.h as f32;
+                self.begin(Guest::Toast(toast::Toast::new(self.theta, self.phi, self.radius, aspect, seed, pause, self.reduced)));
                 true
             }
             firewood::KIND if !self.camper.is_empty() => {
@@ -2416,6 +2458,7 @@ impl App {
         for cue in v.step(dt) {
             match cue {
                 Cue::Foley(bit) => self.pending_sounds |= bit,
+                Cue::Crumbs(at) => self.fx.crust(at),
                 Cue::Cinders { at, landing } => {
                     if !self.reduced {
                         if landing {
@@ -2485,7 +2528,7 @@ impl App {
         }
         match &v {
             Guest::Hiker(v) => self.follow_hiker(v, dt),
-            Guest::Firefly(_) | Guest::Firewood(_) => {}
+            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) => {}
             Guest::Thief(v) => {
                 // the rasher is theirs from when a hand closes on it until it's back in the pan
                 let held = v.rasher().is_some();
@@ -2514,7 +2557,7 @@ impl App {
                 (n.t, n.r) = (n.bt, n.br);
             }
             self.next_visit = t + self.rng.range(18.0, 60.0);
-            self.next_expr = t + if matches!(v, Guest::Firewood(_)) { 2.35 } else { 0.4 };
+            self.next_expr = t + if matches!(v, Guest::Firewood(_) | Guest::Toast(_)) { 2.35 } else { 0.4 };
             self.mender = None;
         } else {
             self.visit = Some(v);
@@ -2598,6 +2641,8 @@ impl App {
                 out.extend(r.arm.iter().map(|p| (p, Pose { limb: f.arms[k], ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.25 * f.puff), 0.0, 0.0)) })));
             }
             out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
+        } else if let (Some(v), Some((kit, _))) = (self.visit.as_ref().and_then(Guest::toast), &self.toast) {
+            v.cast(kit, &mut out);
         } else if let Some(v) = self.visit.as_ref().and_then(Guest::firewood) {
             for mirror in [false, true] {
                 if let Some((model, open)) = v.camper(mirror) {
@@ -2685,7 +2730,9 @@ impl App {
         let square = figure.as_ref().map_or(Vec3::X, |f| f.square);
         let cast = self.cast(feet.as_ref(), figure.as_ref());
         let gift = self.visit.as_ref().and_then(Guest::firewood);
-        let walk = if gift.is_some() && !cast.is_empty() {
+        let toast = self.visit.as_ref().and_then(Guest::toast);
+        let camper = gift.is_some() || toast.is_some();
+        let walk = if camper && !cast.is_empty() {
             Some(light::walk_matrix(Vec3::new(0., 0.5, 0.)))
         } else if let Some([a, b]) = &feet {
             Some(light::walk_matrix((a.boot.w_axis.truncate() + b.boot.w_axis.truncate()) * 0.5 + Vec3::Y * 0.6))
@@ -2797,7 +2844,7 @@ impl App {
                         }
                         if let Some([a, b]) = &feet {
                             u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
-                        } else if gift.is_some() {
+                        } else if camper {
                             u.v2("uLift", Vec2::splat(1.));
                         } else if let Some(f) = &figure {
                             let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
@@ -2814,9 +2861,9 @@ impl App {
 
         // ---- whoever is passing
         if !cast.is_empty() {
-            let u = if let Some(v) = gift {
+            let u = if camper {
                 let u = self.p.camper.bind(gl);
-                u.f("uWarmth", v.warmth()).f("uOverhead", 0.);
+                u.f("uWarmth", gift.map_or(0., |v| v.warmth())).f("uOverhead", 0.);
                 u
             } else if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
             self.lights(&u, cam, &vp, walk.as_ref());
@@ -2825,9 +2872,23 @@ impl App {
                 u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
             }
             for (p, pose) in &cast {
-                if gift.is_some() { gl.front_face(pose.winding()); }
+                if toast.is_some() && p.part >= 6. { continue; }
+                if camper { gl.front_face(pose.winding()); }
                 pose.send(&u);
                 u.m3("uNrmMat", &Mat3::from_mat4(pose.model)).f("uPart", p.part);
+                p.mesh.draw(gl, GL::TRIANGLES);
+            }
+            gl.front_face(GL::CCW);
+        }
+
+        if let (Some(v), Some((_, prog))) = (toast, &self.toast) {
+            let u = prog.bind(gl);
+            self.lights(&u, cam, &vp, walk.as_ref());
+            v.paint(&u);
+            for (p, pose) in cast.iter().filter(|(p, _)| p.part >= 6.) {
+                gl.front_face(pose.winding());
+                pose.send(&u);
+                u.m3("uNrmMat", &Mat3::from_mat4(pose.model).inverse().transpose()).f("uPart", p.part - 6.);
                 p.mesh.draw(gl, GL::TRIANGLES);
             }
             gl.front_face(GL::CCW);
@@ -2908,7 +2969,10 @@ impl App {
         let raid = figure.as_ref().map(|f| f.dim);
         for (p, pose) in &cast {
             // the pen each part is drawn with, and where the night swallows it
-            let (w, col) = if gift.is_some() {
+            let (w, col) = if toast.is_some() && p.part >= 6. {
+                gl.front_face(pose.winding());
+                toast::INK[p.part as usize - 6]
+            } else if camper {
                 gl.front_face(pose.winding());
                 [(1.42, 0x431820), (0.55, 0x8b4034), (1.9, 0x151324), (1.25, 0x211528), (0.65, 0x3c1e1a), (0.65, 0x120e1c)][p.part as usize]
             } else if raid.is_some() {
@@ -3034,7 +3098,7 @@ impl App {
             let u = self.p.fire.bind(gl);
             let far = self.mender.is_some() || puff.w > 0.0 || gift.is_some();
             u.v4("uKindling", kindling).v2("uWicks", Vec2::new(self.beds[0].wick, self.beds[1].wick))
-                .f("uGentle", gift.map_or(0., |v| v.gentle()));
+                .f("uGentle", gift.map_or_else(|| toast.map_or(0., |v| v.gentle()), |v| v.gentle()));
             u.v4("uBreath", puff).v4("uTail", tail).f("uPinch", if reply.is_some() { 1.0 } else { 0.0 });
             let bx = if far { &self.fire_box_wide } else { &self.fire_box };
             u.v3("uBoxMin", if far { flame::WIDE_MIN } else { flame::MIN })
@@ -3131,6 +3195,14 @@ impl App {
         for pl in &self.plumes {
             u.v3("uCenter", pl.pos).v2("uSize", Vec2::new(pl.w, pl.h)).f("uSeed", pl.seed).f("uAspect", pl.w / pl.h).f("uOpacity", steam_op);
             self.quad.draw(gl, GL::TRIANGLES);
+        }
+
+        if let Some((centres, opacity)) = toast.and_then(toast::Toast::plumes) {
+            for (i, at) in centres.into_iter().enumerate() {
+                u.v3("uCenter", at).v2("uSize", Vec2::new(0.65, 0.97)).f("uSeed", 1.5 + 0.83*i as f32)
+                    .f("uAspect", 0.67).f("uOpacity", opacity);
+                self.quad.draw(gl, GL::TRIANGLES);
+            }
         }
 
         // splashes, shell chips, crumbs and sparks

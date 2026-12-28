@@ -87,7 +87,8 @@
   @keyframes blink { 0%, 90%, 93.5%, 96%, 100% { transform: none; } 91.5%, 94.7% { transform: scaleY(.06); } }
   .pupils { transition: transform .3s ease; }
   .print { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
-  .kindling { transition: color .55s ease, filter .55s ease; }
+  .pat, .kindling { transition: color .55s ease, filter .55s ease; }
+  button:is(:hover, :focus-visible, [data-state="here"]) .pat { color: #fff4a4; filter: drop-shadow(0 0 3px #ff982e); }
   button:is(:hover, :focus-visible, [data-state="here"]) .kindling {
     color: #ffd28c; filter: drop-shadow(0 0 3px #ff7037);
   }
@@ -102,7 +103,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     #hint.show, .eye, #events [data-state="coming"] { animation: none; }
-    .pupils, .print, .lantern, .kindling { transition: none; }
+    .pupils, .print, .lantern, .pat, .kindling { transition: none; }
   }
 </style>
 </head>
@@ -182,6 +183,16 @@
       </g>
     </svg>
   </button>
+  <button type="button" id="toast" aria-label="Golden Brown">
+    <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <g transform="rotate(13 22 23)">
+        <path d="M10 21C2 16 9 8 18 9c10-4 25 3 16 12v12q0 3-3 3H13q-3 0-3-3Z" fill="currentColor" fill-opacity=".22"/>
+        <path d="M14 24v7q0 1 2 1h11m2-18q-4-3-10-1" stroke-width="1.5"/>
+        <path class="pat" d="m17 19 8-2 2 7-8 2Z" fill="currentColor"/>
+        <path d="m29 28 .4-.4m-1-5 .4-.4M14 17l.4-.4"/>
+      </g>
+    </svg>
+  </button>
 </div>
 
 <div id="sound" role="group" aria-label="Sound" hidden>
@@ -208,7 +219,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=9';
+import init, { App } from './pkg/hearth.js?v=10';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -218,7 +229,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=9') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=10') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -347,7 +358,8 @@ function showEvents() {
 // Whoever visits the campfire loads once the fire is already burning, and the scene is whole without them. Where less
 // motion is wanted nobody comes unasked, so they load when they're asked for.
 const firewood = document.getElementById('firewood');
-let visitors, camper;
+const toast = document.getElementById('toast');
+let visitors, camper, breakfast;
 function loadVisitors() {
   // A missing sleeve should never prevent the other visitors coming.
   camper ??= bytes('./camper.glb')
@@ -356,6 +368,13 @@ function loadVisitors() {
       firewood.hidden = true;
       app.camper_unavailable();
       console.warn('No firewood tonight.', error);
+    });
+  breakfast ??= bytes('./toast.glb')
+    .then(data => app.add_toast(data))
+    .catch(error => {
+      toast.hidden = true;
+      app.toast_unavailable();
+      console.warn('No toast this morning.', error);
     });
   visitors ??= asset('./visitors.glb')
     .then(async response => {
@@ -376,7 +395,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=4').then(({ setupSound }) => { soundFrame = setupSound(app); })
+  import('./sound.js?v=5').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>

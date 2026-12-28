@@ -1649,3 +1649,7 @@ void main(){
 }"#
     )
 }
+
+pub fn toast_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}", include_str!("toast.glsl"))
+}
