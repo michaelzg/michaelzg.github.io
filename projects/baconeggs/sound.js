@@ -1,5 +1,5 @@
-// Sound is opt-in on every visit. Only the three fader positions persist.
-const levels = ['music', 'camp', 'action'];
+// Sound is opt-in on every visit. Only the fader positions persist.
+const levels = ['music', 'camp', 'action', 'rainVolume'];
 const files = ['night', 'fire', 'skillet', 'moments', 'firewood'];
 
 // One-second cells in moments.mp3, in the bit order of Rust's sound module.
@@ -48,23 +48,126 @@ function fade(node, volume, seconds) {
   node.gain.setTargetAtTime(volume, now, seconds);
 }
 
-function createMixer() {
+// The same shower sounds different from under the tarp. Run a second,
+// slower part of the rain through a broad canvas resonance as the edge
+// comes over the fire. The dry campsite needs no weather downloads.
+const weatherFiles = ['rain', 'leaves', 'drips', 'crickets'];
+const DROP = 28;
+
+function weatherMix(context, channel, music) {
+  const floor = bus(context, channel, 0);
+  const roof = bus(context, channel, 0);
+  const wind = bus(context, channel, 0);
+  const stones = bus(context, channel, 0);
+  const crickets = bus(context, channel, 0);
+  let drops, dropIndex = 0, lastMix = -1;
+  let lastRain = 0, lastWet = 0, lastCover = 0, lastVolume;
+
+  // The audio clock keeps these independent swells going in a hidden tab.
+  function bed(buffer, output, period, depth, rate = 1, offset = 0) {
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.playbackRate.value = rate;
+    const swell = bus(context, output, 1 - depth);
+    const lfo = context.createOscillator();
+    lfo.frequency.value = 1 / period;
+    lfo.connect(bus(context, swell.gain, depth));
+    lfo.start();
+    const onset = bus(context, swell, 0);
+    source.connect(onset);
+    fade(onset, 1, 0.45);
+    source.start(0, offset);
+  }
+
+  function add(name, buffer) {
+    if (name === 'rain') {
+      bed(buffer, floor, 57, 0.09);
+      const canvas = context.createBiquadFilter();
+      canvas.type = 'lowpass';
+      canvas.frequency.value = 1180;
+      canvas.Q.value = 4;
+      canvas.connect(roof);
+      bed(buffer, canvas, 23, 0.12, 0.83, 17);
+    } else if (name === 'leaves') {
+      bed(buffer, wind, 37, 0.38);
+    } else if (name === 'drips') {
+      drops = buffer;
+      bed(buffer, stones, 29, 0.28);
+      // Softer, faster taps above accompany the lower wash on the fabric.
+      const taps = context.createBiquadFilter();
+      taps.type = 'bandpass';
+      taps.frequency.value = 780;
+      taps.Q.value = 0.8;
+      taps.connect(bus(context, roof, 0.42));
+      bed(buffer, taps, 17, 0.33, 1.31, 8);
+    } else if (name === 'crickets') {
+      bed(buffer, crickets, 47, 0.49);
+    }
+  }
+
+  // The louder leaf and canvas drops belong to their visible impacts.
+  function impact() {
+    if (!drops) return;
+    const offsets = [0.119, 5.057, 10.745, 2.172, 9.376];
+    const source = context.createBufferSource();
+    source.buffer = drops;
+    source.playbackRate.value = 0.76 + Math.random() * 0.24;
+    const pan = context.createStereoPanner();
+    pan.pan.value = Math.random() * 1.1 - 0.55;
+    const amp = bus(context, channel, 0);
+    const now = context.currentTime;
+    amp.gain.linearRampToValueAtTime(0.36, now + 0.012);
+    amp.gain.setTargetAtTime(0, now + 0.17, 0.042);
+    source.connect(pan).connect(amp);
+    source.start(now, offsets[dropIndex++ % offsets.length], 0.38);
+    return source;
+  }
+
+  function update(app, volume) {
+    const now = context.currentTime;
+    if (now - lastMix < 0.125) return false;
+    lastMix = now;
+    const rain = app.rain_intensity(), wet = app.rain_wetness(), cover = app.rain_cover();
+    const audible = volume > 0 && (rain > 0 || wet > 0 || cover > 0);
+    if (rain === lastRain && wet === lastWet && cover === lastCover && volume === lastVolume) return audible;
+    lastRain = rain;
+    lastWet = wet;
+    lastCover = cover;
+    lastVolume = volume;
+    const breeze = Math.sqrt(rain);
+    fade(floor, 0.81 * breeze, 0.52);
+    fade(roof, 0.73 * cover * breeze, 0.75);
+    fade(wind, 0.68 * breeze + 0.14 * wet, 1.2);
+    fade(stones, 0.38 * rain + 0.29 * wet, 0.8);
+    fade(crickets, 0.34 * wet * Math.max(0, 1 - 4 * rain), 1.7);
+    fade(music, 1 - 0.4 * rain * Math.min(1, volume / 55), 1.4);
+    return audible;
+  }
+
+  return { add, impact, update };
+}
+
+function createMixer(app, partial) {
   const context = new AudioContext({ sampleRate: 32000 });
   const master = bus(context, context.destination, 0);
   const channels = Object.fromEntries(levels.map(id => [id, bus(context, master, 0)]));
   const skillet = bus(context, channels.camp, 0);
-  const outputs = { night: channels.music, fire: channels.camp, skillet };
+  const music = bus(context, channels.music, 1);
+  const weather = weatherMix(context, channels.rainVolume, music);
+  const outputs = { night: music, fire: channels.camp, skillet };
   const loading = new Map();
   const previous = new Map();
   const voices = new Set();
   const reply = {};
   const effects = {};
-  let heat, sleep, active;
+  let heat, sleep, active, requestedWeather, rainLevel;
 
   async function load(name) {
     const response = await fetch(new URL('./audio/' + name + '.mp3?v=1', import.meta.url));
     if (!response.ok) throw Error(name + ' ' + response.status);
     const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    if (weatherFiles.includes(name)) return weather.add(name, buffer);
     if (name === 'moments' || name === 'firewood') {
       effects[name] = buffer;
       return;
@@ -80,7 +183,28 @@ function createMixer() {
     fade(output, 1, 0.55);
   }
 
+  // A missing clip leaves the others usable. Unmuting retries only failures.
+  async function loadSet(names) {
+    for (const name of names) {
+      if (!loading.has(name)) loading.set(name, load(name).catch(error => {
+        loading.delete(name);
+        throw error;
+      }));
+    }
+    const results = await Promise.allSettled(names.map(name => loading.get(name)));
+    const count = results.filter(result => result.status === 'fulfilled').length;
+    if (active && count < names.length) partial();
+    return count;
+  }
+
+  function track(source) {
+    if (!source) return;
+    voices.add(source);
+    source.onended = () => voices.delete(source);
+  }
+
   function play(index) {
+    if (index === DROP) return track(weather.impact());
     const soft = index === PUFF || index === PULSE;
     const wood = index >= FIREWOOD;
     const buffer = soft ? (reply[index] ??= replySound(context, index === PUFF))
@@ -96,8 +220,7 @@ function createMixer() {
     source.buffer = buffer;
     if (!soft) source.playbackRate.value = 0.94 + Math.random() * 0.12;
     source.connect(channels.action);
-    voices.add(source);
-    source.onended = () => voices.delete(source);
+    track(source);
     if (soft) source.start();
     else if (wood) source.start(0, 1.5 * slot, 1.46);
     else source.start(0, slot, 0.96);
@@ -110,16 +233,8 @@ function createMixer() {
       await context.resume();
       if (!active) return 0;
       fade(master, 0.85, 0.15);
-      // Load in parallel. A missing clip leaves the others usable, and
-      // toggling sound back on retries only the failed requests.
-      for (const name of files) {
-        if (!loading.has(name)) loading.set(name, load(name).catch(error => {
-          loading.delete(name);
-          throw error;
-        }));
-      }
-      const results = await Promise.allSettled(loading.values());
-      return results.filter(result => result.status === 'fulfilled').length;
+      requestedWeather = false;
+      return loadSet(files);
     },
     stop() {
       active = false;
@@ -128,8 +243,15 @@ function createMixer() {
       for (const voice of voices) voice.stop(context.currentTime + 0.14);
       sleep = setTimeout(() => context.suspend(), 180);
     },
-    setLevel(id, value) { fade(channels[id], value / 100, 0.025); },
+    setLevel(id, value) {
+      if (id === 'rainVolume') rainLevel = value;
+      fade(channels[id], value / 100, 0.025);
+    },
     frame(cues, contact) {
+      if (weather.update(app, rainLevel) && !requestedWeather) {
+        requestedWeather = true;
+        loadSet(weatherFiles);
+      }
       if (heat !== contact) {
         heat = contact;
         fade(skillet, 0.78 * heat, 0.06);
@@ -142,7 +264,7 @@ function createMixer() {
   };
 }
 
-export function setupSound() {
+export function setupSound(app) {
   const panel = document.getElementById('sound');
   const toggle = document.getElementById('listen');
   const settings = document.getElementById('settings');
@@ -181,13 +303,12 @@ export function setupSound() {
     const request = ++attempt;
     if (enabled) return switchSound(false);
     try {
-      mixer ??= createMixer();
+      mixer ??= createMixer(app, () => { notice.textContent = 'Some sounds are unavailable.'; });
       for (const id of levels) mixer.setLevel(id, document.getElementById(id).valueAsNumber);
       switchSound(true);
       const ready = await mixer.start();
       if (request !== attempt) return;
       if (!ready) throw Error('No sound files loaded');
-      if (ready < files.length) notice.textContent = 'Some sounds are unavailable.';
     } catch (error) {
       if (request !== attempt) return;
       switchSound(false);

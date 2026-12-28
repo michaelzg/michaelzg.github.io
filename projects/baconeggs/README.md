@@ -2,11 +2,19 @@
 
 A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. In *The Firefly’s Reply*, a firefly lands on a stone and teaches the spirit how to whisper with light. In *A Little More Firewood*, a camper sees the spirit shivering and brings him a split log. He hugs it, then reaches out to warm the camper’s hands. Four faint icons in the corner bring the visitors on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
+## Under the Tarp
+
+Use the cloud at the upper left to choose **Clear**, **Automatic** or **Continuous Rain**. The browser remembers the choice where local storage is available. Automatic starts with 85–150 seconds of clear weather, then waits for a quiet moment. Showers last three to eight minutes, with a dry interval between them. Reduced motion starts clear and pauses automatic showers. You can still choose continuous rain, with fewer, slower drops and no extra gestures.
+
+Each shower builds over 24 seconds. The breeze carries the steam sideways, the first drops darken the stones and a camper draws a canvas shelter overhead. The spirit can follow a heavy drip, warm his hands or close his eyes and listen. The weather continues while visitors come by and breakfast cooks. Choosing Clear lets the shower pass over 45 seconds. Individual drips linger and the ground dries over the next few minutes.
+
 ## Listening
 
-Use the speaker at the lower left to start or mute sound. The sliders beside it control music, the campfire and pan, and action sounds separately. For just fire and cooking, set Music and Action to zero. The browser remembers those levels where local storage is available. Each page load starts silent.
+Use the speaker at the lower left to start or mute sound. The sliders beside it control music, the campfire and pan, the rain, and action sounds separately. For just fire and cooking, set Music, Rain and Action to zero. The browser remembers those levels where local storage is available. Each page load starts silent.
 
-Once enabled, the three background loops play on the Web Audio clock, so changing tabs can pause drawing and guest events while the music and fire continue. Muting fades the mix and suspends the audio context. Mobile browsers can also suspend playback when the device locks.
+Once enabled, the background loops play on the Web Audio clock, so changing tabs can pause drawing and guest events while the music and fire continue. Muting fades the mix and suspends the audio context. Mobile browsers can also suspend playback when the device locks.
+
+Rain sounds load when weather and sound are both active. Forest rain, wind in the leaves, drips and crickets have separate loop lengths and slow changes in volume. The shelter brings a second, muffled layer of rain forward. Cue 28 plays a louder drop when water hits the ground. The music recedes slightly during a shower, and insects return while the stones dry.
 
 ## Architecture
 
@@ -29,6 +37,9 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - `beetle.rs`: the firefly mesh, folding wings and glow shaders.
   - `firewood.rs` coordinates the camper, the moving split, both flame hands and the spirit’s acting over 24 seconds. It also keeps the coals and wood ageing between visits.
   - `camper.rs` loads the camper’s meshes and finger poses for the colour, ink and shadow passes.
+  - `weather.rs` tracks a shower on its own clock, including the drying period and the spirit’s idle gestures. Cooking and visitors take precedence over those gestures.
+  - `tarp.rs` pitches the flysheet and animates its folds, rolled corner and tension lines. The same low hem guides the camper’s grip and the drops collecting there. The canvas cuts away as the orbit passes overhead.
+  - `rain.rs` places the drops in world space and tests landings against the triangles of the stones. One instanced draw handles streaks, dark spots, crowns, drips and ripples. The existing ground and stone shaders handle the water, reflections and haze. `grove.rs` adds the distant silhouettes picked out by the haze.
   - `dust.rs`: the dust that boots and stones kick up.
   - `face.rs`: the expressions. Each mood is one set of numbers for eyes, brows, mouth and marks. To add one, extend `Mood` and `Expr::of`.
   - `flame.rs`: the fire, from its noise texture to the pass that lays it over the scene and draws his face.
@@ -62,6 +73,10 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
 ## Performance
 
 In headless Chrome on one Mac, the median time to draw and read back a frame was 9 ms at 1280×800, 14 ms at the 3-megapixel cap `index.html` sets, and 7 ms at the 1.2-megapixel phone cap. Events add up to 2.5 ms, except the half second when the fire flares at the raccoon, which reaches 19 ms at the 3-megapixel cap. Moving the camera makes no difference, because the fire is redrawn every frame anyway. Results are device-specific.
+
+Rain uses a fixed budget of 2,100 active drops including their impacts. The rate drops on small screens, coarse pointers and devices with at most four logical CPUs, and adapts to slow frames. The weather shares the existing multisampled depth and colour targets.
+
+For timing checks on an App instance, `set_weather(0)` selects Clear, `set_weather(1)` selects Automatic and `set_weather(2)` selects Continuous Rain. `debug_advance(seconds)` simulates up to ten minutes per call without intermediate drawing. Use `frame(dt)` to render the result. `rain_intensity()`, `rain_cover()` and `rain_wetness()` report the shower, canopy and retained water independently, each from zero to one. A heavy impact sets sound cue bit 28.
 
 Particle uploads use a temporary view of wasm memory. The page fetches the model alongside wasm initialization.
 

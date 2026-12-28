@@ -32,7 +32,7 @@
     opacity: 0; visibility: hidden; transition: opacity 1.6s ease, visibility 0s 1.6s;
   }
   #events.ready { opacity: 1; visibility: visible; transition-delay: 0s; }
-  #events button, #sound button {
+  #events button, #sound button, #cloud {
     width: 48px; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
     color: #f4e3c3; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
     opacity: .42; transition: opacity .35s ease, color .6s ease;
@@ -40,7 +40,23 @@
   button svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
   button:focus-visible { opacity: 1 !important; outline: 2px solid #ffc27a; outline-offset: -3px; }
   button:active svg { transform: scale(.92); }
-  @media (hover: hover) { #events button:hover, #sound button:hover { opacity: 1; } }
+  @media (hover: hover) { #events button:hover, #sound button:hover, #cloud:hover { opacity: 1; } }
+  #weather {
+    position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
+    top: calc(12px + env(safe-area-inset-top, 0px)); color: #f4e3c3;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  #cloud { padding: 8px; }
+  #cloud[aria-expanded="true"], #weather[data-mode="rain"] #cloud { opacity: .95; color: #bbddfa; }
+  #weather[data-mode="clear"] .drops { opacity: .26; }
+  #forecast {
+    margin: 4px 0 0; padding: 5px 14px; border-radius: 16px; border: 1px solid #b5dfff45;
+    background: rgb(23 22 40 / .95); box-shadow: 0 4px 18px #0e0a1c55;
+  }
+  #forecast label { display: flex; align-items: center; min-height: 44px; gap: 10px; cursor: pointer; }
+  #forecast input { margin: 0; accent-color: #bbddfa; cursor: inherit; }
+  #forecast input:checked + span { color: #bbddfa; }
+  #forecast input:disabled + span { opacity: .55; }
   #sound {
     position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
     bottom: calc(12px + env(safe-area-inset-bottom, 0px)); color: #f4e3c3;
@@ -52,13 +68,17 @@
   #mix, #notice:not(:empty) {
     position: absolute; bottom: 56px; left: 0; padding: 10px 16px;
     background: rgb(26 20 36 / .94); border: 1px solid #ffc27a45; border-radius: 16px;
-    box-shadow: 0 4px 18px #0e0a1c55; width: min(220px, 75vw);
+    box-shadow: 0 4px 18px #0e0a1c55; width: min(220px, calc(100vw - 114px));
   }
   #mix label { display: grid; grid-template-columns: 5em 1fr; align-items: center; gap: 6px; }
   #mix input { margin: 0; width: 100%; height: 42px; accent-color: #ffb35c; cursor: pointer; }
-  #mix:not([hidden]) + #notice { bottom: 210px; }
+  #mix:not([hidden]) + #notice { bottom: 252px; }
   #notice { pointer-events: none; }
-  @media (prefers-reduced-motion: reduce) { #sound button { transition: none; } }
+  @media (max-height: 315px) {
+    #mix input { height: 34px; }
+    #mix:not([hidden]) + #notice { bottom: 218px; }
+  }
+  @media (prefers-reduced-motion: reduce) { #sound button, #cloud { transition: none; } }
   #events [data-state="here"] { opacity: .95; color: #ffb35c; cursor: default; }
   #events [data-state="coming"] { opacity: .95; animation: coming 1.5s ease-in-out infinite; }
   @keyframes coming { 50% { opacity: .4; } }
@@ -93,6 +113,21 @@
   <path d="M34 17.5l4.5 3.5-5 2.5"/>
   <path d="M22 8c-2.6 3-4 5.2-4 7.4a4 4 0 0 0 8 0c0-2.2-1.4-4.4-4-7.4z" fill="#ff8a2a" stroke="none"/>
 </svg>
+
+<div id="weather" hidden>
+  <button type="button" id="cloud" aria-label="Weather" aria-controls="forecast" aria-expanded="false">
+    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+      <path d="M10 24a6 6 0 0 1-1-12 9 9 0 0 1 17-1 6.7 6.7 0 1 1 4 13Z" fill="currentColor" fill-opacity=".22"/>
+      <path d="M10 12q2-1 4 .4M25 14q1-2.5 4-3"/>
+      <path class="drops" d="M13 28l-2 4m11-4-3.6 7M30 28l-2 4" stroke-width="2.8"/>
+    </svg>
+  </button>
+  <fieldset id="forecast" aria-label="Weather preference" hidden>
+    <label><input type="radio" name="weather" value="clear"><span>Clear</span></label>
+    <label><input type="radio" name="weather" value="automatic"><span>Automatic</span></label>
+    <label><input type="radio" name="weather" value="rain"><span>Continuous Rain</span></label>
+  </fieldset>
+</div>
 
 <!-- in the order of guest.rs -->
 <div id="events" role="group" aria-label="Make something happen">
@@ -165,6 +200,7 @@
   <div id="mix" hidden>
     <label>Music <input type="range" id="music" value="52"></label>
     <label>Campfire <input type="range" id="camp" value="46"></label>
+    <label>Rain <input type="range" id="rainVolume" value="60"></label>
     <label>Action <input type="range" id="action" value="50"></label>
   </div>
   <span role="status" id="notice"></span>
@@ -172,7 +208,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=8';
+import init, { App } from './pkg/hearth.js?v=9';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -182,16 +218,65 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=8') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=9') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
 app.seed(Math.random() * 2 ** 32);
 
+// The weather is a persistent preference, independent of the visitor queue.
+const weather = document.getElementById('weather');
+const cloud = document.getElementById('cloud');
+const forecast = document.getElementById('forecast');
+const modes = [...forecast.querySelectorAll('input')];
+const key = 'baconeggs-weather';
+function chooseWeather(input) {
+  input.checked = true;
+  app.set_weather(modes.indexOf(input));
+  weather.dataset.mode = input.value;
+  const label = 'Weather, ' + input.labels[0].textContent;
+  cloud.title = label;
+  cloud.setAttribute('aria-label', label);
+}
+function showForecast(show) {
+  forecast.hidden = !show;
+  cloud.setAttribute('aria-expanded', String(show));
+  if (show) forecast.querySelector(':checked').focus();
+}
+cloud.addEventListener('click', () => showForecast(forecast.hidden));
+forecast.addEventListener('change', event => {
+  chooseWeather(event.target);
+  try { localStorage.setItem(key, event.target.value); } catch {}
+});
+forecast.addEventListener('click', event => {
+  // Leave it open for keyboard users moving between radios with the arrows.
+  if (event.target.matches('input') && event.detail) {
+    showForecast(false);
+    cloud.focus();
+  }
+});
+weather.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { showForecast(false); cloud.focus(); }
+});
+weather.addEventListener('focusout', event => {
+  if (event.relatedTarget && !weather.contains(event.relatedTarget)) showForecast(false);
+});
+document.addEventListener('pointerdown', event => {
+  if (!weather.contains(event.target)) showForecast(false);
+});
+let savedMode;
+try { savedMode = localStorage.getItem(key); } catch {}
+modes[1].disabled = reduced;
+if (reduced) modes[1].labels[0].title = 'Automatic showers pause with reduced motion';
+chooseWeather(modes.find(input => input.value === savedMode && !input.disabled) ?? modes[reduced ? 0 : 1]);
+weather.hidden = false;
+
 function resize() {
   const w = innerWidth, h = innerHeight;
   // The scene has multiple full-size render targets; bound their combined cost.
-  const pixelBudget = matchMedia('(pointer: coarse)').matches ? 1_200_000 : 3_000_000;
+  const coarse = matchMedia('(pointer: coarse)').matches;
+  app.small_device(coarse || Math.min(w, h) < 540 || navigator.hardwareConcurrency <= 4);
+  const pixelBudget = coarse ? 1_200_000 : 3_000_000;
   const dpr = Math.min(2, window.devicePixelRatio || 1, Math.sqrt(pixelBudget / (w * h)));
   const width = Math.max(1, Math.floor(w * dpr));
   const height = Math.max(1, Math.floor(h * dpr));
@@ -291,7 +376,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=3').then(({ setupSound }) => { soundFrame = setupSound(); })
+  import('./sound.js?v=4').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>

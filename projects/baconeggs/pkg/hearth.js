@@ -188,6 +188,13 @@ export class App {
         wasm.app_pointer_up(this.__wbg_ptr, id, _x, _y, now);
     }
     /**
+     * @returns {number}
+     */
+    rain_cover() {
+        const ret = wasm.app_rain_cover(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * Debug readout of the choreography (arms, food, face) as JSON.
      * @returns {string}
      */
@@ -216,6 +223,13 @@ export class App {
      */
     force_drops(n) {
         wasm.app_force_drops(this.__wbg_ptr, n);
+    }
+    /**
+     * 0 clear, 1 automatic, 2 continuous rain.
+     * @param {number} mode
+     */
+    set_weather(mode) {
+        wasm.app_set_weather(this.__wbg_ptr, mode);
     }
     /**
      * Drain the sound cues since the previous read, including taps between frames.
@@ -259,6 +273,33 @@ export class App {
      */
     pointer_move(id, x, y) {
         wasm.app_pointer_move(this.__wbg_ptr, id, x, y);
+    }
+    /**
+     * @returns {number}
+     */
+    rain_wetness() {
+        const ret = wasm.app_rain_wetness(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {boolean} small
+     */
+    small_device(small) {
+        wasm.app_small_device(this.__wbg_ptr, small);
+    }
+    /**
+     * Exercise a whole shower without issuing the intervening draw calls.
+     * @param {number} seconds
+     */
+    debug_advance(seconds) {
+        wasm.app_debug_advance(this.__wbg_ptr, seconds);
+    }
+    /**
+     * @returns {number}
+     */
+    rain_intensity() {
+        const ret = wasm.app_rain_intensity(this.__wbg_ptr);
+        return ret;
     }
     camper_unavailable() {
         wasm.app_camper_unavailable(this.__wbg_ptr);
@@ -491,6 +532,9 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_disable_2702df5b5da5dd21 = function(arg0, arg1) {
         arg0.disable(arg1 >>> 0);
     };
+    imports.wbg.__wbg_drawArraysInstanced_622ea9f149b0b80c = function(arg0, arg1, arg2, arg3, arg4) {
+        arg0.drawArraysInstanced(arg1 >>> 0, arg2, arg3, arg4);
+    };
     imports.wbg.__wbg_drawArrays_6d29ea2ebc0c72a2 = function(arg0, arg1, arg2, arg3) {
         arg0.drawArrays(arg1 >>> 0, arg2, arg3);
     };
@@ -669,6 +713,9 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_useProgram_9b2660f7bb210471 = function(arg0, arg1) {
         arg0.useProgram(arg1);
+    };
+    imports.wbg.__wbg_vertexAttribDivisor_4d361d77ffb6d3ff = function(arg0, arg1, arg2) {
+        arg0.vertexAttribDivisor(arg1 >>> 0, arg2 >>> 0);
     };
     imports.wbg.__wbg_vertexAttribPointer_550dc34903e3d1ea = function(arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
         arg0.vertexAttribPointer(arg1 >>> 0, arg2, arg3 >>> 0, arg4 !== 0, arg5, arg6);

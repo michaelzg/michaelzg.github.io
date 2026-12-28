@@ -64,6 +64,11 @@ void deform(inout vec3 p, inout vec3 n){
     float release = 1.0 - abs(opening - 1.0), spread = max(0.0, opening - 1.0);
     p += aRelease*release + aOpen*spread;
     n = normalize(n + aReleaseN*release + aOpenN*spread);
+    // A rain flap fits more snugly than a log. Curl the distal joints
+    // back into the palm while holding the gathered corner.
+    float clasp=uDeform.w*(1.-smoothstep(-0.19,0.18,p.y))*(1.-smoothstep(1.47,1.64,p.x));
+    p.z *= 1.-0.57*clasp;
+    p.y += 0.115*clasp*clasp;
     p.z *= uDeform.z; n.z *= uDeform.z;
   } else if (uDeform.x > 5.5) {
     p += n*uDeform.y;
@@ -514,6 +519,7 @@ pub fn wood_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
+uniform vec2 uWeather; // retained water, haze
 uniform vec4 uFuel; // ignition (-1 for original wood), age, collapse, seed
 uniform float uWood; uniform float uBurn; uniform float uSeed; uniform mat4 uHome; uniform float uReach;   // how far firelight carries to it
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -629,6 +635,24 @@ void main(){
     col = mix(col, rgb(0x2a1010), hair(burnt, 0.0, 0.020)*0.8);
     col = mix(col, col*vec3(0.62, 0.42, 0.36), (1.0 - ch)*cut(-0.10 + 0.03*n2, burnt));
   }
+  if (uWood > 3.5 && uWeather.x>0.) {
+    // Dark basalt and a broken silver line where water catches on the lip.
+    // Local coordinates keep the wet channels fixed on a kicked stone.
+    float sunward=1.-smoothstep(1.5,3.2,length(hW.xz));
+    float wet=smoothstep(0.26*sunward,0.82,uWeather.x);
+    float sky=clamp(n.y+0.15*n1,0.,1.);
+    float rim=1.-clamp(dot(n,v),0.,1.);
+    float channel=abs(snoise(vec3(hW.xz*8.,hW.y*1.8)+s)) + 0.07*n3;
+    float pool=(1.-smoothstep(0.06,0.14,channel))*sky;
+    float water=smoothstep(0.37,0.45,sky+0.22*n2+0.135*n3);
+    float sun=dot(n,normalize(L+v));
+    float moonlit=dot(n,normalize(uKeyDir+v));
+    float silver=0.042*sky + 0.39*smoothstep(0.64,0.92,rim+0.16*n2)*sky;
+    silver+=0.26*cut(0.976,moonlit+0.079*n3)+0.047*pool;
+    float amber=0.27*cut(0.946,sun+0.049*n3)*uFire;
+    vec3 sheen=vec3(0.31,0.60,0.94)*silver+vec3(1.,0.39,0.09)*amber;
+    col=mix(col,col*vec3(0.60,0.66,0.82)+sheen*(0.34+0.66*water),wet);
+  }
   col += replyLight(vW, n, 0.16);
   o = vec4(col, 1.0); oG = vec4(em*0.55, 0.0);
 }"#
@@ -640,6 +664,7 @@ pub fn ground_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
+uniform vec2 uWeather;
 uniform sampler2D uPaint; uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR;
 uniform vec4 uSocket;                          // the gap a stone left: x, z, radius, 1 while it is empty
 uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
@@ -733,7 +758,35 @@ void main(){
   col = mix(col, col*0.30, 1.0 - cut(0.03 + brush*0.10, far0));         // the logs sit down into the ash
   col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
   col *= mix(0.42, 1.0, walkShadow(vW, vec3(0.0, 1.0, 0.0)));
-  col = mix(col, NIGHT, smoothstep(3.4, 9.0, length(p)));
+  if (uWeather.x > 0.) {
+    // Shallow hollows among the pebbles. The inner banks dry first.
+    float exposure=smoothstep(1.78,2.58,d+0.39*brush);
+    float heat=1.-smoothstep(1.85,4.6,d);
+    float wet=exposure*smoothstep(0.21*heat,0.86,uWeather.x);
+    float low=0.64*snoise(vec3(p*vec2(0.82,1.31)+0.17*brush,1.9))+1.32*brush+0.10*(t3.g-0.5);
+    float depth=low + 0.71*uWeather.x-1.01 - 0.078*heat;
+    float pool=smoothstep(-0.02,0.02,depth)*wet;
+    float bank=smoothstep(-0.09,-0.04,depth)*(1.-smoothstep(-0.025,0.01,depth))*wet;
+    float lip=hair(depth,0.043,0.019)*wet;
+    vec2 view=normalize(uCam.xz+0.0001);
+    vec2 q=vec2(dot(view.yx*vec2(1.,-1.),p),dot(view,p));
+    vec2 ripple=texture(uPaint,vec2(q.x*0.51,q.y*2.28+0.018*sin(uTime*1.9+q.x*4.))).rg-0.5;
+    float glints=cut(0.022,ripple.x+0.6*brush);
+    float broken=0.12+0.42*glints+0.75*cut(0.16,ripple.y);
+    vec3 sky=vec3(0.022,0.061,0.124)*(0.71+0.46*glints+0.45*brush);
+    float fire=(1.-smoothstep(2.55,5.55,d))*smoothstep(-0.4,1.46,q.y);
+    fire*=1.-smoothstep(0.41,2.92,abs(q.x+1.2*ripple.x));
+    vec3 amber=vec3(0.73,0.238,0.038)*fire*broken*uFire;
+    col=mix(col,col*vec3(0.46,0.61,0.79)+0.14*sky,wet);
+    col+=wet*amber*0.38*cut(0.12,ripple.x+brush);
+    col*=1.-0.49*bank;
+    col=mix(col,col*0.25+sky*(1.-0.83*fire)+amber,pool);
+    col+=(0.55*sky+0.29*amber)*lip*glints;
+  }
+  float fog=smoothstep(3.4,9.0,length(p));
+  vec3 horizon=mix(NIGHT,rgb(0x293e59),uWeather.y);
+  col=mix(col,horizon,fog);
+  col+=vec3(0.003,0.021,0.045)*uWeather.y*smoothstep(3.,6.6,d)*(1.-smoothstep(7.,15.,d))*(0.7+brush);
   col += replyLight(vW, vec3(0.0,1.0,0.0), 0.0);
   // live embers in the ash
   vec4 e = cell(p, 11.0, 7.0, 0.05, 0.12);
@@ -748,7 +801,7 @@ void main(){
 /// knuckles travels with the fingers as they uncurl toward the fire.
 pub fn camper_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}", r#"
-uniform float uPart, uWarmth;
+uniform float uPart, uWarmth, uOverhead;
 uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 void main(){
@@ -797,7 +850,7 @@ void main(){
     col = mix(col, rgb(0xff9c48), rim*max(dot(n,l)+0.18,0.0)*0.76);
   }
   float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.5,3.2,vW.y));
-  o = vec4(mix(col, NIGHT, dusk),1.);
+  o = vec4(mix(col, NIGHT, dusk*(1. - uOverhead)),1.);
   oG = vec4(0.);
 }"#)
 }
@@ -1363,11 +1416,11 @@ pub fn steam_vs() -> String {
         "{HEAD}{}",
         r#"
 layout(location=0) in vec3 aPos; layout(location=2) in vec2 aUv;
-uniform mat4 uViewProj; uniform vec3 uCenter; uniform vec3 uRight; uniform vec3 uUp; uniform vec2 uSize;
+uniform mat4 uViewProj; uniform vec3 uCenter; uniform vec3 uBreeze; uniform vec3 uRight; uniform vec3 uUp; uniform vec2 uSize;
 out vec2 vUv;
 void main(){
   vUv = aUv;
-  vec3 wp = uCenter + uRight*aPos.x*uSize.x + uUp*aPos.y*uSize.y;
+  vec3 wp = uCenter + uBreeze*aPos.y*uSize.y + uRight*aPos.x*uSize.x + uUp*aPos.y*uSize.y;
   gl_Position = uViewProj * vec4(wp, 1.0);
 }"#
     )

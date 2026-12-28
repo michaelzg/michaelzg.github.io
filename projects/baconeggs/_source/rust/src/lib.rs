@@ -11,11 +11,15 @@ mod firewood;
 mod flame;
 mod fx;
 mod gfx;
+mod grove;
 mod guest;
 mod hiker;
 mod light;
+mod rain;
 mod shaders;
+mod tarp;
 mod thief;
+mod weather;
 
 #[cfg(test)]
 mod tests;
@@ -349,6 +353,7 @@ mod sound {
     pub const EMBER: u32 = 1 << 19;
     pub const KINDLE: u32 = 1 << 20;
     pub const SIGH: u32 = 1 << 21;
+    pub const DROP: u32 = 1 << 28;
 
     pub fn pan(from: f32, to: f32, duration: f32) -> u32 {
         let due = |at: f32| from < at * duration && at * duration <= to;
@@ -496,6 +501,11 @@ pub struct App {
     quad: Mesh,
     beetle: Mesh,
     perches: Vec<Vec3>,
+    weather: weather::Weather,
+    rain: rain::Rain,
+    spray: rain::Spray,
+    tarp: tarp::Tarp,
+    grove: grove::Grove,
     empty: WebGlVertexArrayObject,
     embers: Option<Mesh>,
     burst: Option<Mesh>,
@@ -885,6 +895,11 @@ impl App {
         let mut app = App {
             beetle,
             perches: Vec::new(),
+            weather: weather::Weather::new(reduced),
+            rain: rain::Rain::new(reduced),
+            spray: rain::Spray::new(&gl).map_err(err)?,
+            tarp: tarp::Tarp::new(&gl).map_err(err)?,
+            grove: grove::Grove::new(&gl).map_err(err)?,
             gl,
             p,
             nodes,
@@ -1038,6 +1053,7 @@ impl App {
             let top = asset.meshes[mesh].iter().flat_map(|p| &p.pos)
                 .map(|&v| world.transform_point3(v.into())).max_by(|a, b| a.y.total_cmp(&b.y));
             if let Some(p) = top { app.perches.push(p); }
+            app.rain.stone(i, &app.nodes[i], &asset.meshes[mesh]);
         }
         app.build_effects(&asset, get)?;
         Ok(app)
@@ -1211,8 +1227,27 @@ impl App {
         self.sizzle
     }
 
+    /// 0 clear, 1 automatic, 2 continuous rain.
+    pub fn set_weather(&mut self, mode: u32) { self.weather.select(mode, self.theta); }
+
+    pub fn rain_intensity(&self) -> f32 { self.weather.rain }
+    pub fn rain_cover(&self) -> f32 { self.weather.cover }
+    pub fn rain_wetness(&self) -> f32 { self.weather.wet }
+    pub fn small_device(&mut self, small: bool) { self.rain.size(small); }
+
+    /// Exercise a whole shower without issuing the intervening draw calls.
+    pub fn debug_advance(&mut self, seconds: f32) {
+        for _ in 0..(seconds.clamp(0., 600.) * 50.).round() as usize {
+            self.orbit(0.02);
+            self.update(0.02);
+        }
+        self.seen = None;
+    }
+
     /// Start the dice somewhere new, so no two evenings go the same way.
     pub fn seed(&mut self, n: u32) {
+        self.weather.seed(n);
+        self.rain.seed(n);
         self.rng = Rng(n | 1);
         self.next_visit = self.clock + self.rng.range(11.0, 26.0);
     }
@@ -1445,6 +1480,8 @@ impl App {
             let gift = self.visit.as_ref().and_then(Guest::firewood);
             let mend = if let Some(v) = gift {
                 v.arm(side, rest, turn)
+            } else if self.visit.is_none() && self.weather.hands > 0. {
+                self.weather.arm(rest, side, turn)
             } else if self.mender == Some(a) {
                 self.visit.as_ref().and_then(|v| v.hand(rest))
             } else { None };
@@ -1765,6 +1802,11 @@ impl App {
         let (t, tt) = (self.clock, self.time);
 
         self.step_visit(dt);
+        let free = self.visit.is_none() && !self.snack_on && !self.refill_on && self.after_flip.is_none()
+            && t - self.saute_t > self.toss_dur + 2. && self.pointers.is_empty();
+        let camper_free = !self.camper.is_empty() && !matches!(self.visit, Some(Guest::Firewood(_)));
+        self.pending_sounds |= self.weather.step(dt, self.theta, free, camper_free);
+        self.pending_sounds |= self.rain.step(dt, &mut self.weather, &self.nodes, free);
         let gift = self.visit.as_ref().and_then(Guest::firewood);
         let mesh = self.nodes[self.beds[0].node].mesh;
         for (i, bed) in self.beds.iter_mut().enumerate() {
@@ -1814,6 +1856,7 @@ impl App {
             .fold(Vec3::ZERO, |a, b| a + b)
             + reply.map_or(Vec3::ZERO, |v| v.lean())
             + self.mender.map_or(Vec3::ZERO, |a| self.face.r * self.arms[a].side * 0.16 * self.arms[a].ext);
+        let lean_goal = lean_goal - Vec3::Y * 0.084 * self.weather.settle;
         self.lean = self.lean.lerp(lean_goal, 1.0 - 0.02f32.powf(dt));
         self.nodes[root].t = self.nodes[root].bt
             + Vec3::Y * (0.018 * br + self.flare * 0.04)
@@ -1980,6 +2023,11 @@ impl App {
         }
         if let Some(v) = self.visit.as_ref().and_then(Guest::firewood).filter(|_| look.is_some()) {
             v.expression(&mut goal);
+        }
+        if free && (self.weather.glance.is_some() || self.weather.settle > 0.) {
+            let gaze = self.weather.glance.map_or(Vec2::ZERO, |p| self.gaze_at(p));
+            self.weather.expression(&mut goal, gaze);
+            self.mumble = 0.;
         }
         // two drawings from one expression to the next, no more
         let k = 1.0 - 0.0002f32.powf(dt);
@@ -2323,7 +2371,7 @@ impl App {
         let quiet = t - self.saute_t > self.toss_dur + 3.0 && self.pointers.is_empty() && !self.reduced;
         let kind = match self.sent_for {
             Some(k) => k,
-            None if t > self.next_visit && quiet => {
+            None if t > self.next_visit && quiet && !self.weather.opening() => {
                 // Give automatic gifts time to burn. An explicit request can always feed the fire early.
                 let ready = !self.camper.is_empty() && self.beds.iter().all(|b| b.split.is_none_or(|s| s.age >= firewood::LIFE));
                 let count = if ready { guest::KINDS } else { firewood::KIND };
@@ -2657,7 +2705,7 @@ impl App {
 
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.msaa.fb));
         gl.viewport(0, 0, w, h);
-        let bg = srgb(NIGHT);
+        let bg = srgb(NIGHT).lerp(srgb(0x293e59), self.weather.mist);
         gl.depth_mask(true);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[bg.x, bg.y, bg.z, 1.0]);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 1, &[0.0, 0.0, 0.0, 0.0]);
@@ -2682,6 +2730,10 @@ impl App {
         let kindling = gift.map_or(Vec4::ZERO, |v| v.light());
         for prog in [&p.iron, &p.wood, &p.ground] {
             prog.bind(gl).v4("uKindling", kindling).v4("uGreen", green).v4("uGold", gold).v4("uBreath", puff);
+        }
+
+        for prog in [&p.wood, &p.ground] {
+            prog.bind(gl).v2("uWeather", Vec2::new(self.weather.wet, self.weather.mist));
         }
 
         // ---- opaque cels
@@ -2764,7 +2816,7 @@ impl App {
         if !cast.is_empty() {
             let u = if let Some(v) = gift {
                 let u = self.p.camper.bind(gl);
-                u.f("uWarmth", v.warmth());
+                u.f("uWarmth", v.warmth()).f("uOverhead", 0.);
                 u
             } else if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
             self.lights(&u, cam, &vp, walk.as_ref());
@@ -2777,6 +2829,22 @@ impl App {
                 pose.send(&u);
                 u.m3("uNrmMat", &Mat3::from_mat4(pose.model)).f("uPart", p.part);
                 p.mesh.draw(gl, GL::TRIANGLES);
+            }
+            gl.front_face(GL::CCW);
+        }
+
+        let pitch = tarp::Pitch::new(&self.weather);
+        let pulling = pitch.hand(&self.weather, cam);
+        if let Some(hand) = &pulling {
+            let u = p.camper.bind(gl);
+            self.lights(&u, cam, &vp, None);
+            u.v3("uSmear", Vec3::ZERO).f("uWarmth", 0.62).f("uOverhead", 1.);
+            gl.front_face(hand.winding());
+            hand.send(&u);
+            u.m3("uNrmMat", &Mat3::from_mat4(hand.model));
+            for part in &self.camper {
+                u.f("uPart", part.part);
+                part.mesh.draw(gl, GL::TRIANGLES);
             }
             gl.front_face(GL::CCW);
         }
@@ -2827,6 +2895,16 @@ impl App {
             }
         }
         u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
+        if let Some(hand) = &pulling {
+            gl.front_face(hand.winding());
+            hand.send(&u);
+            u.m3("uNrmMV", &Mat3::from_mat4(view * hand.model));
+            for part in &self.camper {
+                u.f("uWidth", 1.3 * dpr).v3("uCol", srgb(if part.part < 2. { 0x431820 } else { 0x151324 }));
+                part.mesh.draw(gl, GL::TRIANGLES);
+            }
+            gl.front_face(GL::CCW);
+        }
         let raid = figure.as_ref().map(|f| f.dim);
         for (p, pose) in &cast {
             // the pen each part is drawn with, and where the night swallows it
@@ -2877,6 +2955,19 @@ impl App {
             gl.disable(GL::BLEND);
             gl.enable(GL::CULL_FACE);
         }
+
+        // The sheet, wet spots, beads and streaks use the scene's own depth
+        // and antialiasing. Draw before the flame so his face stays legible.
+        gl.disable(GL::CULL_FACE);
+        gl.enable(GL::BLEND);
+        gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
+        gl.depth_mask(false);
+        self.grove.draw(gl, &vp, cam, self.weather.mist);
+        self.tarp.draw(gl, &vp, cam, &self.weather, &pitch);
+        gl.depth_mask(false);
+        self.spray.draw(gl, &self.rain, &self.weather, &vp, cam, right);
+        gl.enable(GL::CULL_FACE);
+        gl.disable(GL::BLEND);
 
         // ---- resolve, so the fire can see how far away everything is
         gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
@@ -3034,6 +3125,8 @@ impl App {
         let u = self.p.steam.bind(gl);
         let cam_up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         u.m4("uViewProj", &vp).v3("uRight", right).v3("uUp", (cam_up + Vec3::Y * 0.35).normalize()).f("uTime", tt);
+        let wind = self.weather.wind;
+        u.v3("uBreeze", Vec3::new(wind.x, 0., wind.y) * 0.36);
         let steam_op = 0.20 * (1.0 + 1.1 * self.boost);
         for pl in &self.plumes {
             u.v3("uCenter", pl.pos).v2("uSize", Vec2::new(pl.w, pl.h)).f("uSeed", pl.seed).f("uAspect", pl.w / pl.h).f("uOpacity", steam_op);
