@@ -14,7 +14,7 @@ description: Interactive projects and software experiments.
       {% endif %}
       {% assign project_action = project.action | default: "Open project" %}
       <article
-        class="project-card{% if project.size %} project-card--{{ project.size }}{% endif %}{% if project.preview_strip %} project-card--strip{% endif %}"
+        class="project-card{% if project.size %} project-card--{{ project.size }}{% endif %}"
         style="--project-accent: {{ project.accent | default: '#D2691E' }}; --project-preview-position: {{ project.preview_position | default: '50% 50%' }};"
       >
         <a
@@ -24,20 +24,15 @@ description: Interactive projects and software experiments.
           {% if project.launch_url %}target="_blank" rel="noopener noreferrer"{% endif %}
         >
           <div class="project-card__media" aria-hidden="true">
-            <picture>
-              {% if project.preview_image_phone %}<source media="(max-width: 48em)" srcset="{{ project.preview_image_phone | prepend: site.baseurl }}">{% endif %}
-              <img
-                src="{{ project.preview_image | prepend: site.baseurl }}"
-                alt=""
-                width="960"
-                height="540"
-                loading="lazy"
-                decoding="async"
-              >
-            </picture>
-            {% if project.preview_video %}
-              <video src="{{ project.preview_video | prepend: site.baseurl }}" muted loop playsinline disablepictureinpicture preload="none" tabindex="-1"></video>
-            {% endif %}
+            <img
+              src="{{ project.preview_image | prepend: site.baseurl }}"
+              {% if project.preview_gif %}data-gif="{{ project.preview_gif | prepend: site.baseurl }}"{% endif %}
+              alt=""
+              width="960"
+              height="540"
+              loading="lazy"
+              decoding="async"
+            >
           </div>
 
           <div class="project-card__content">

@@ -2,10 +2,8 @@
 # tile takes two columns, and two half tiles share a row. On phones a lone
 # last tile takes its row.
 #
-# preview_video plays on hover. Its first frame should match preview_image, so
-# the still comes to life without a jump. preview_image_phone replaces a still
-# whose shape doesn't suit the phone tile. preview_strip marks a full tile with
-# a subject right across it, which keeps its left side out of the shade.
+# preview_gif plays on hover. Its first frame should match preview_image, so the
+# still comes to life without a jump.
 
 - slug: catastrophe
   title: CATastrophe
@@ -13,10 +11,9 @@
   accent: "#FFBE32"
   launch_url: https://catastrophe.michaelzg.com/
   action: Play game
-  preview_image: /assets/img/projects/catastrophe.webp
-  preview_image_phone: /assets/img/projects/catastrophe-phone.webp
-  preview_video: /assets/img/projects/catastrophe.mp4
-  preview_strip: true
+  preview_image: /assets/img/projects/catastrophe.webp?v=2
+  preview_gif: /assets/img/projects/catastrophe.gif
+  preview_position: 58% 50%
 
 - slug: pandamonium
   title: Pandamonium
