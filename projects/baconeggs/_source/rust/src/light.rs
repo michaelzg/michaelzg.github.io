@@ -1,23 +1,32 @@
 //! The key light's shadow map, and the brush texture that breaks up painted edges.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use web_sys::{WebGl2RenderingContext as GL, WebGlFramebuffer, WebGlTexture};
 
 use crate::gfx::{self, Prog};
 use crate::shaders;
 
 const SIZE: i32 = 2048;
+const SIZE2: i32 = 1024;
 
 /// Toward the moon: high, over the viewer's left shoulder.
 pub fn key_dir() -> Vec3 {
     Vec3::new(-0.45, 1.0, 0.5).normalize()
 }
 
-/// World to shadow-map clip space, looking down the key light.
+/// World to shadow-map clip space, looking down the key light at a square round `mid`.
+fn matrix(mid: Vec3, half: f32) -> Mat4 {
+    let view = Mat4::look_at_rh(mid + key_dir() * 10.0, mid, Vec3::Y);
+    Mat4::orthographic_rh_gl(-half, half, -half, half, 1.0, 20.0) * view
+}
+
 pub fn shadow_matrix() -> Mat4 {
-    let (key, mid) = (key_dir(), Vec3::new(-0.2, 0.2, 0.0));
-    let view = Mat4::look_at_rh(mid + key * 10.0, mid, Vec3::Y);
-    Mat4::orthographic_rh_gl(-3.6, 3.6, -3.6, 3.6, 1.0, 20.0) * view
+    matrix(Vec3::new(-0.2, 0.2, 0.0), 3.6)
+}
+
+/// The same for a pair of boots, wherever they have got to.
+pub fn walk_matrix(mid: Vec3) -> Mat4 {
+    matrix(mid, 4.0)
 }
 
 pub struct Light {
@@ -25,18 +34,28 @@ pub struct Light {
     pub paint: WebGlTexture,
     tex: WebGlTexture,
     fb: WebGlFramebuffer,
+    /// For whoever is passing by.
+    walk: (WebGlTexture, WebGlFramebuffer),
 }
 
 impl Light {
     pub fn new(gl: &GL) -> Result<Light, String> {
-        let (tex, fb) = target(gl);
-        Ok(Light { depth: gfx::program(gl, "shadow", &shaders::depth_vs(), &shaders::depth_fs())?, paint: paint_texture(gl), tex, fb })
+        let (tex, fb) = target(gl, SIZE);
+        Ok(Light { depth: gfx::program(gl, "shadow", &shaders::depth_vs(), &shaders::depth_fs())?, paint: paint_texture(gl), tex, fb, walk: target(gl, SIZE2) })
     }
 
     /// Depth from the key light. `cast` sets uModel and draws everything that throws a shadow.
     pub fn cast(&self, gl: &GL, cast: impl Fn(&gfx::U)) {
-        gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&self.fb));
-        gl.viewport(0, 0, SIZE, SIZE);
+        self.draw(gl, &self.fb, SIZE, &shadow_matrix(), cast);
+    }
+
+    pub fn cast_walk(&self, gl: &GL, at: &Mat4, cast: impl Fn(&gfx::U)) {
+        self.draw(gl, &self.walk.1, SIZE2, at, cast);
+    }
+
+    fn draw(&self, gl: &GL, fb: &WebGlFramebuffer, size: i32, at: &Mat4, cast: impl Fn(&gfx::U)) {
+        gl.bind_framebuffer(GL::FRAMEBUFFER, Some(fb));
+        gl.viewport(0, 0, size, size);
         gl.enable(GL::DEPTH_TEST);
         gl.depth_mask(true);
         gl.depth_func(GL::LEQUAL);
@@ -46,25 +65,27 @@ impl Light {
         gl.enable(GL::POLYGON_OFFSET_FILL);
         gl.polygon_offset(2.0, 4.0);
         let u = self.depth.bind(gl);
-        u.m4("uViewProj", &shadow_matrix());
+        u.m4("uViewProj", at).v4("uDeform", Vec4::ZERO);
         cast(&u);
         gl.disable(GL::POLYGON_OFFSET_FILL);
     }
 
-    /// Shadow map on texture unit 4, brush texture on 5.
+    /// Shadow map on texture unit 4, brush texture on 5, the passer-by's shadow map on 6.
     pub fn bind(&self, gl: &GL) {
         gl.active_texture(GL::TEXTURE4);
         gl.bind_texture(GL::TEXTURE_2D, Some(&self.tex));
         gl.active_texture(GL::TEXTURE5);
         gl.bind_texture(GL::TEXTURE_2D, Some(&self.paint));
+        gl.active_texture(GL::TEXTURE6);
+        gl.bind_texture(GL::TEXTURE_2D, Some(&self.walk.0));
         gl.active_texture(GL::TEXTURE0);
     }
 }
 
-fn target(gl: &GL) -> (WebGlTexture, WebGlFramebuffer) {
+fn target(gl: &GL, size: i32) -> (WebGlTexture, WebGlFramebuffer) {
     let tex = gl.create_texture().expect("texture");
     gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
-    gl.tex_storage_2d(GL::TEXTURE_2D, 1, GL::DEPTH_COMPONENT24, SIZE, SIZE);
+    gl.tex_storage_2d(GL::TEXTURE_2D, 1, GL::DEPTH_COMPONENT24, size, size);
     for (k, v) in [
         (GL::TEXTURE_MIN_FILTER, GL::LINEAR),
         (GL::TEXTURE_MAG_FILTER, GL::LINEAR),

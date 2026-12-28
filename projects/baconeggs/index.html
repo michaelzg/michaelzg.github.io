@@ -37,7 +37,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=2';
+import init, { App } from './pkg/hearth.js?v=3';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -105,6 +105,16 @@ requestAnimationFrame(() => {
   canvas.classList.add('ready');
   setTimeout(() => { if (!dragged) hint.classList.add('show'); }, 2500);
 });
+
+// Whoever wanders past the campfire loads once the fire is already burning, and the scene is whole without them.
+if (!reduced) {
+  asset('./visitors.glb')
+    .then(async response => {
+      if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
+      app.add_visitors(new Uint8Array(await response.arrayBuffer()));
+    })
+    .catch(error => console.warn('No visitors tonight.', error));
+}
 </script>
 </body>
 </html>

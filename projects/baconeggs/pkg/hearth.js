@@ -193,11 +193,30 @@ export class App {
         }
     }
     /**
+     * Testing aid: send the hiker past now, to the right (1) or the left (-1).
+     * @param {number} dir
+     */
+    debug_visit(dir) {
+        wasm.app_debug_visit(this.__wbg_ptr, dir);
+    }
+    /**
      * Testing aid (#snack in the URL): every flip sends `n` pieces to the flame hands.
      * @param {number} n
      */
     force_drops(n) {
         wasm.app_force_drops(this.__wbg_ptr, n);
+    }
+    /**
+     * Load the models for things that happen now and then. Until this is called, nothing does.
+     * @param {Uint8Array} glb
+     */
+    add_visitors(glb) {
+        const ptr0 = passArray8ToWasm0(glb, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.app_add_visitors(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Testing aid: empty the pan at once so the refill from the sky starts now.

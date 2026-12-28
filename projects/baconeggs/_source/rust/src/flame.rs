@@ -14,6 +14,10 @@ use crate::Rng;
 pub const MIN: glam::Vec3 = glam::Vec3::new(-2.05, -0.62, -1.85);
 pub const MAX: glam::Vec3 = glam::Vec3::new(2.05, 2.75, 2.05);
 
+/// The same with room for an arm at full stretch.
+pub const WIDE_MIN: glam::Vec3 = glam::Vec3::new(-3.55, -0.62, -2.45);
+pub const WIDE_MAX: glam::Vec3 = glam::Vec3::new(3.55, 2.75, 2.05);
+
 pub fn box_vs() -> String {
     format!(
         "{HEAD}{}",
@@ -111,7 +115,8 @@ float heat(vec3 p, out float clear, out float limbs){
   T = min(T, (p.y + 0.47)/0.14);
   float inner = mix(iron(h) - 0.02, 1.0 - 0.30*smoothstep(0.19, 1.2, h), smoothstep(0.17, 0.42, h));
   if (h > -0.06) T = min(T, (r - inner)/0.12 + 0.1);
-  clear = h > 0.2 && uArmE.x + uArmE.y < 0.02 ? max(r - R - 0.55, inner - r - 0.35) : 0.0;   // how far off any fire is, at least
+  // how far off any fire is, at least: above the iron, or out past the ends of the logs
+  clear = h > 0.2 ? max(r - R - 0.55, inner - r - 0.35) : max(max(abs(p.x) - 2.35, abs(p.z) - 1.75), 0.0);
   float toward = l.y/max(r, 1e-3);                         // low in front so breakfast shows, tall behind
   float tall = mix(1.02, 0.34, smoothstep(-0.25, 0.70, toward))*uGust*(1.0 + 0.40*uFlare);
   float k = max(p.y - 0.55, 0.0)/tall, kk = min(k, 1.0);
@@ -126,6 +131,7 @@ float heat(vec3 p, out float clear, out float limbs){
     vec3 ap = p + (c.xyz - 0.5)*vec3(0.10, 0.0, 0.10); ap.y -= (b.w - 0.32)*0.26*(0.4 + c.y);   // fire licks up off the top of an arm
     float ar = min(limb(ap, uArmS0, uArmC0, uArmH0, uArmD0, uArmP0, uArmQ0, uArmG.x, uArmE.x),
                    limb(ap, uArmS1, uArmC1, uArmH1, uArmD1, uArmP1, uArmQ1, uArmG.y, uArmE.y));
+    clear = min(clear, ar - 0.50);
     // hotter and thicker than the body, so a hand still reads when it crosses in front of him
     limbs = smoothstep(0.03, -0.05, ar);
     T = smax(T, min(0.32 - ar/0.105, 1.35) + (n - 0.5)*0.8, 0.40);

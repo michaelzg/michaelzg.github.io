@@ -65,12 +65,16 @@ pub enum Mood {
     Hungry,
     Effort,
     Ouch,
+    Alert,
+    Cross,
+    Deadpan,
 }
 
 impl Mood {
-    pub const ALL: [Mood; 12] = [
+    pub const ALL: [Mood; 15] = [
         Mood::Content, Mood::Confused, Mood::Dizzy, Mood::Surprised, Mood::Happy, Mood::Sleepy,
         Mood::Gobble, Mood::Chew, Mood::Smug, Mood::Hungry, Mood::Effort, Mood::Ouch,
+        Mood::Alert, Mood::Cross, Mood::Deadpan,
     ];
 }
 
@@ -210,6 +214,36 @@ impl Expr {
                 wave: 0.0,
                 ..r
             },
+            // for things that happen round the fire: something's out there, somebody's to blame, and a look at you
+            Mood::Alert => Expr {
+                open: Vec2::splat(1.12),
+                size: Vec2::splat(1.05),
+                slant: Vec2::splat(-0.12),
+                iris: 0.92,
+                brow: Vec4::new(-0.30, 0.046, -0.30, 0.046),
+                wide: 0.36,
+                smile: 0.0,
+                gape: 0.20,
+                round: 1.0,
+                wave: 0.0,
+                sweat: 0.8,
+                ..r
+            },
+            Mood::Cross => Expr {
+                open: Vec2::splat(0.66),
+                low: Vec2::splat(0.10),
+                slant: Vec2::splat(0.72),
+                iris: 0.96,
+                brow: Vec4::new(0.46, -0.024, 0.46, -0.024),
+                wide: 0.60,
+                smile: -0.62,
+                skew: 0.35 * s,
+                wave: 0.45,
+                vein: 1.0,
+                puff: Vec2::splat(0.35),
+                ..r
+            },
+            Mood::Deadpan => Expr { open: Vec2::splat(0.47), low: Vec2::splat(0.05), brow: Vec4::new(-0.02, -0.004, -0.02, -0.004), wide: 0.56, smile: -0.05, wave: 0.0, ..r },
             Mood::Ouch => Expr { squeeze: 1.0, brow: Vec4::new(-0.30, 0.012, -0.30, 0.012), wide: 0.92, smile: -0.45, gape: 0.66, round: 0.55, wave: 0.35, teeth: 2.0, fang: 0.0, sweat: 1.0, blush: 0.7, ..r },
         }
     }

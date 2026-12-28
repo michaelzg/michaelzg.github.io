@@ -36,11 +36,23 @@ vec3 hash3(vec2 p){
 "#;
 
 /// Bacon sizzle, and the slosh of a yolk. uDeform = (kind, size, amount, phase): kind 1 is a rasher (half
-/// length, curl), kind 2 a dome that leans by uWob the higher up it goes (height), kind 0 is rigid.
+/// length, curl), kind 2 a dome that leans by uWob the higher up it goes (height), kind 3 a boot that bends at the
+/// toes and the ankle by uWob (its laces swing by uFlop), kind 0 is rigid.
 const DEFORM: &str = r#"
-uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob;
+uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
+vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
+// how far a point of the boot is turned: toe section, shaft
+vec2 bent(vec3 p){ return vec2(-uWob.x*smoothstep(0.50, 0.78, p.z), uWob.y*smoothstep(0.62, 1.30, p.y)*step(p.z, 0.70)); }
+vec3 turned(vec3 p, vec3 n){                               // a normal, carried round with the bend
+  if (uDeform.x < 2.5) return n;
+  vec2 a = bent(p); n.yz = spun(n.yz, a.x + a.y); return n;
+}
 vec3 deform(vec3 p){
-  if (uDeform.x > 1.5) {
+  if (uDeform.x > 2.5) {
+    vec2 a = bent(p);
+    p.yz = spun(p.yz - vec2(0.12, 0.62), a.x) + vec2(0.12, 0.62);
+    p.yz = spun(p.yz - vec2(0.60, -0.15), a.y) + vec2(0.60, -0.15);
+  } else if (uDeform.x > 1.5) {
     float h = clamp(p.y/uDeform.y, 0.0, 1.0);
     p.xz += uWob*h*sqrt(h);
     p.y *= 1.0 - 0.5*dot(uWob, uWob)*30.0*h;
@@ -63,8 +75,9 @@ uniform mat4 uModel; uniform mat4 uViewProj; uniform mat3 uNrmMat; uniform vec3 
 out vec3 vW; out vec3 vN; out vec2 vUv; out vec3 vL;
 void main(){
   vec3 p = deform(aPos); vL = aPos;
+  if (uDeform.w > 0.5 && uDeform.x > 2.5) p += uFlop*aUv.y;
   vec4 w = uModel * vec4(p, 1.0);
-  vN = normalize(uNrmMat * aNrm); vUv = aUv;
+  vN = normalize(uNrmMat * turned(aPos, aNrm)); vUv = aUv;
   if (dot(uSmear, uSmear) > 1e-6) w.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(vN, normalize(uSmear)));
   vW = w.xyz;
   gl_Position = uViewProj * w;
@@ -75,6 +88,7 @@ void main(){
 const LIGHTS: &str = r#"
 uniform vec3 uKeyDir; uniform vec3 uCam; uniform float uTime;
 uniform vec3 uFirePos; uniform float uFire;   // where the flame stands, how brightly it flickers
+uniform vec4 uHand;                           // an arm stretched out past the fire carries its light along
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 const vec3 NIGHT = vec3(0.0119, 0.0103, 0.0319);
 // a paint chip by its sRGB hex code
@@ -82,23 +96,26 @@ vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), 
 // hard edge, one pixel wide, wherever v crosses e
 float cut(float e, float v){ float w = fwidth(v)*0.75 + 1e-5; return smoothstep(e - w, e + w, v); }
 float hair(float v, float at, float w){ float a = fwidth(v)*0.75 + 1e-5; return 1.0 - smoothstep(w - a, w + a, abs(v - at)); }
+float handLight(vec3 w){ return uHand.w*clamp(1.18 - length(w - uHand.xyz)/1.65, 0.0, 1.0); }
 "#;
 
 /// Hard-edged shadows from the key light's depth map.
 pub const SHADOW: &str = r#"
 precision highp sampler2DShadow;
 uniform sampler2DShadow uShadow; uniform mat4 uShadowM;
-float castShadow(vec3 w, vec3 n){
-  vec4 s = uShadowM*vec4(w + n*0.014, 1.0);
-  vec3 p = s.xyz*0.5 + 0.5;
+uniform sampler2DShadow uShadow2; uniform mat4 uShadowM2; uniform float uWalk;   // whoever is passing has a map of their own
+float cover(sampler2DShadow map, mat4 m, float t, vec3 w){
+  vec3 p = (m*vec4(w, 1.0)).xyz*0.5 + 0.5;
   if (any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return 1.0;
-  float t = 0.7/2048.0, a = 0.0;
-  a += texture(uShadow, vec3(p.xy + vec2(-t, -t), p.z - 0.0006));
-  a += texture(uShadow, vec3(p.xy + vec2( t, -t), p.z - 0.0006));
-  a += texture(uShadow, vec3(p.xy + vec2(-t,  t), p.z - 0.0006));
-  a += texture(uShadow, vec3(p.xy + vec2( t,  t), p.z - 0.0006));
+  float a = 0.0;
+  a += texture(map, vec3(p.xy + vec2(-t, -t), p.z - 0.0006));
+  a += texture(map, vec3(p.xy + vec2( t, -t), p.z - 0.0006));
+  a += texture(map, vec3(p.xy + vec2(-t,  t), p.z - 0.0006));
+  a += texture(map, vec3(p.xy + vec2( t,  t), p.z - 0.0006));
   return smoothstep(0.30, 0.70, a*0.25);
 }
+float castShadow(vec3 w, vec3 n){ return cover(uShadow, uShadowM, 0.7/2048.0, w + n*0.014); }
+float walkShadow(vec3 w, vec3 n){ return uWalk < 0.5 ? 1.0 : cover(uShadow2, uShadowM2, 0.8/1024.0, w + n*0.030); }
 "#;
 
 const CELLS: &str = r#"
@@ -425,7 +442,7 @@ pub fn wood_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
-uniform float uWood; uniform float uBurn; uniform float uSeed;
+uniform float uWood; uniform float uBurn; uniform float uSeed; uniform mat4 uHome; uniform float uReach;   // how far firelight carries to it
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // distance to the nearest crack between irregular plates, and the plate's hash
 vec2 plates(vec2 p){
@@ -442,7 +459,9 @@ void main(){
   vec3 v = normalize(uCam - vW), L = uFirePos - vW; float fd = length(L); L /= fd;
   float s = uSeed*3.7;
   float a = atan(vL.z, vL.y), r = length(vL.yz);
-  float n1 = snoise(vec3(vL.x*1.3, vL.yz*2.6 + s)), n2 = snoise(vec3(vL.x*4.0, vL.yz*11.0 + s)), n3 = snoise(vW*17.0);
+  float n1 = snoise(vec3(vL.x*1.3, vL.yz*2.6 + s)), n2 = snoise(vec3(vL.x*4.0, vL.yz*11.0 + s));
+  vec3 hW = (uHome*vec4(vL, 1.0)).xyz;                      // where this bit was built, so a stone keeps its markings when it moves
+  float n3 = snoise(hW*17.0);
   vec3 base, ink = rgb(0x1d0d14); float line = 0.0, bump = 0.0;
   if (uWood < 0.5) {
     vec2 q = vec2(vL.x*3.1 + 0.35*n1, a*4.6 + 0.25*n2);
@@ -475,17 +494,18 @@ void main(){
   } else if (uWood < 3.5) {
     base = rgb(0x2a1c26);
   } else {
-    base = mix(rgb(0x6c6480), rgb(0x8b8098), cut(0.1, snoise(vW*3.1 + s)));
+    base = mix(rgb(0x6c6480), rgb(0x8b8098), cut(0.1, snoise(hW*3.1 + s)));
     base = mix(base, base*0.78, cut(0.45, n3));
     base = mix(base, base*1.18, cut(0.60, -n3));
-    line = hair(snoise(vW*2.2 + s), 0.0, 0.012)*step(0.15, n1);
+    line = hair(snoise(hW*2.2 + s), 0.0, 0.012)*step(0.15, n1);
   }
 
   // night blue from above, then the fire in three steps
   float ndl = dot(n, uKeyDir) + 0.05*n1 + bump*0.4, moon = castShadow(vW, n);
   vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.150, 0.140, 0.290), smoothstep(0.30, 0.34, ndl)*moon);
-  float reach = clamp(1.0 - fd/3.1, 0.0, 1.0);
+  float reach = clamp(1.0 - fd/uReach, 0.0, 1.0);
   float g = reach*(0.35 + 0.75*clamp(dot(n, L) + 0.25, 0.0, 1.0))*uFire + 0.045*n1 + bump*0.10;
+  g += 0.95*handLight(vW)*(0.30 + 0.70*clamp(dot(n, normalize(uHand.xyz - vW)) + 0.25, 0.0, 1.0));
   col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.16, g));
   col = mix(col, base*vec3(1.02, 0.46, 0.22), cut(0.31, g));
   col = mix(col, base*vec3(1.42, 0.82, 0.40), cut(0.50, g));
@@ -524,6 +544,9 @@ pub fn ground_fs() -> String {
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
 uniform sampler2D uPaint; uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR;
+uniform vec4 uSocket;                          // the gap a stone left: x, z, radius, 1 while it is empty
+uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
+uniform int uPrints; uniform vec4 uSole0; uniform vec4 uSole1; uniform vec2 uLift;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // how far past the log this is on the side away from the fire, inside the fan of its shadow
 float behind(vec2 p, vec4 g, float r, vec2 f){
@@ -532,6 +555,18 @@ float behind(vec2 p, vec4 g, float r, vec2 f){
   float df = abs(dot(f - a, m)), k = df/(df + max(t, 0.0));      // follow the ray back to the log's line
   float u = dot(mix(f, p, k) - a, d), len = length(b - a);
   return min(t - r*0.4, min(u, len - u) + 0.05);
+}
+// how deep a boot has pressed the earth here, in its own frame (y toward the toe): a heel block and a forefoot, each
+// ringed with lugs, bars across the middle
+float tread(vec2 q){
+  float x = q.x + 0.075*smoothstep(0.25, 1.35, q.y), w = mix(0.33, 0.43, smoothstep(0.10, 0.75, q.y));
+  float heel = 0.33*(1.0 - pow(pow(abs(x)/0.33, 2.6) + pow(abs(q.y + 0.42)/0.34, 2.6), 1.0/2.6));
+  float fore = w*(1.0 - pow(pow(abs(x)/w, 2.6) + pow(abs(q.y - 0.77)/0.62, 2.6), 1.0/2.6));
+  float edge = max(heel, fore), in_ = smoothstep(-0.010, 0.016, edge);
+  float row = abs(fract(q.y*4.4) - 0.5)*2.0, bars = smoothstep(0.34, 0.46, row);
+  float rim = smoothstep(0.085, 0.105, edge), side = smoothstep(0.30, 0.42, abs(fract(q.y*4.4 + 0.5) - 0.5)*2.0);
+  float lug = mix(side, bars*max(smoothstep(0.015, 0.035, abs(x)), step(q.y, 0.1)), rim)*(1.0 - (smoothstep(0.070, 0.085, edge) - smoothstep(0.100, 0.115, edge)));
+  return in_*(0.40 + 0.60*lug);
 }
 float sdSeg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
 void main(){
@@ -558,6 +593,13 @@ void main(){
   { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg, seg1); }
   float inShade = cut(0.0, sh + brush*0.10)*(1.0 - cut(0.62 + brush*0.5, far0));
   g -= inShade*0.36;
+  if (uWalk > 0.5) {                                                     // boots throw long shadows out from the fire
+    float s0 = behind(p, uSole0, 0.05, uFirePos.xz), s1 = behind(p, uSole1, 0.05, uFirePos.xz);
+    float b = max(cut(0.0, min(s0 + 0.12, 2.6 - uLift.x*3.0 - length(p - uSole0.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.x)),
+                  cut(0.0, min(s1 + 0.12, 2.6 - uLift.y*3.0 - length(p - uSole1.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.y)));
+    g -= b*0.30;
+  }
+  g += 0.62*handLight(vW);
   vec3 tone = mix(vec3(0.044, 0.034, 0.105), vec3(0.075, 0.062, 0.165), cut(0.0, brush + 0.06));
   tone = mix(tone, vec3(0.22, 0.085, 0.115), cut(0.20, g));
   tone = mix(tone, vec3(0.52, 0.215, 0.125), cut(0.36, g));
@@ -568,14 +610,210 @@ void main(){
   float litSide = smoothstep(0.0, 0.12, dot(k.zw, toFire));
   col = mix(col, mix(rgb(0x4a4156)*tone*1.2, rgb(0xc2a894)*tone*1.5, litSide), peb);
   col = mix(col, mix(col*0.45, rgb(0xb89a86)*tone*1.5, smoothstep(-0.1, 0.1, dot(k2.zw, toFire))), peb2);
+  // bootprints: the lugs' floor in shade, the wall that faces the fire catching light, a crumbled lip
+  for (int i = 0; i < uPrints; i++) {
+    vec4 k = uPrint[i]; vec2 d2 = p - k.xy;
+    if (dot(d2, d2) > 2.4) continue;
+    float c = cos(k.z), s = sin(k.z), hand = sign(k.w), fresh = abs(k.w);
+    mat2 m = mat2(c*hand, s, -s*hand, c);                                // world to print: x across, y toward the toe
+    vec2 q = m*d2 + (t3.xy - 0.5)*0.035, e = m*toFire*0.030;
+    float h = tread(q), up = tread(q + e) - tread(q - e);                // deeper toward the fire: this wall faces away
+    float worn = smoothstep(0.0, 0.35, fresh + brush*0.5);
+    col = mix(col, col*vec3(0.46, 0.40, 0.50), cut(0.40, h)*worn*0.85);
+    col = mix(col, col*0.40, cut(0.30, up)*worn);
+    col = mix(col, base*tone*1.75 + 0.004, cut(0.30, -up)*worn);
+  }
+  // the socket a stone leaves: damp earth, dark on the side by the fire, lit on the far wall
+  if (uSocket.w > 0.5) {
+    vec2 q = p - uSocket.xy; float rr = length(q) + 0.05*(t2.g - 0.5) + 0.03*(t3.r - 0.5), R = uSocket.z;
+    float side = dot(normalize(q + 1e-4), toFire);
+    col = mix(col, base*tone*vec3(1.50, 1.42, 1.35), cut(0.0, R + 0.055 - rr)*step(side, 0.55));     // pushed-up rim
+    col = mix(col, base*tone*vec3(0.36, 0.28, 0.32), cut(0.0, R - rr));
+    col = mix(col, base*tone*vec3(0.14, 0.11, 0.16), cut(0.0, R - rr)*cut(0.10, side*0.8 + (rr/R - 0.45)*0.5));
+    col = mix(col, base*tone*vec3(0.95, 0.80, 0.70), cut(0.0, R - rr)*cut(0.58, -side*rr/R));
+  }
   col = mix(col, col*0.30, 1.0 - cut(0.03 + brush*0.10, far0));         // the logs sit down into the ash
   col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
+  col *= mix(0.42, 1.0, walkShadow(vW, vec3(0.0, 1.0, 0.0)));
   col = mix(col, NIGHT, smoothstep(3.4, 9.0, length(p)));
   // live embers in the ash
   vec4 e = cell(p, 11.0, 7.0, 0.05, 0.12);
   float em = disc(e.x, px)*step(e.y, 0.16)*(1.0 - smoothstep(1.0, 1.9, d))*(0.5 + 0.5*sin(uTime*(1.1 + e.y*6.0) + e.y*50.0));
   col += rgb(0xff6a1c)*em*1.4;
   o = vec4(col, 1.0); oG = vec4(rgb(0xff6a1c)*em, 0.0);
+}"#
+    )
+}
+
+/// A hiker's boot and what's above it. uPart: 0 leather, 1 sole, 2 lace, 3 brass, 4 wool, 5 cloth. Panels, seams and
+/// stitches are drawn from the same lines visitors.py raises them along. Everything sinks into the night with
+/// distance from the fire, and with height.
+pub fn boot_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
+        r#"
+uniform float uPart; uniform sampler2D uPaint;
+in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+float swing(float z){ return -0.075*smoothstep(0.25, 1.35, z) + 0.02*smoothstep(-0.2, 0.5, z); }
+float rise(float z){ return 0.10*pow(smoothstep(0.70, 1.45, z), 1.4); }
+float toeCap(vec3 p){ float k = min(abs(p.x - swing(p.z))/0.40, 1.0); return p.z - (0.86 + 0.13*(1.0 - k*k)); }
+float rand(vec3 p){ return 0.315 + 0.13*smoothstep(0.55, 1.15, p.z) + 0.04*smoothstep(-0.3, -0.7, p.z) + 0.8*rise(p.z) - p.y; }
+float counter(vec3 p){ return min(-0.24 - 0.34*(p.y - 0.55) - p.z, 0.98 - p.y); }
+// two rows of thread beside a seam: d is the distance from it, s runs along it
+float thread(float d, float s){
+  float on = smoothstep(0.24, 0.30, abs(fract(s*17.0) - 0.5));
+  return max(hair(d, 0.026, 0.0055), hair(d, 0.047, 0.0055))*on;
+}
+void main(){
+  vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
+  vec3 v = normalize(uCam - vW), L = uFirePos + vec3(0.0, 0.35, 0.0) - vW; float fd = length(L); L /= fd;
+  float n1 = snoise(vL*2.1 + 3.0), n2 = snoise(vL*8.0), n3 = snoise(vL*29.0);
+  // long dry strokes: round the foot on leather, down the leg on cloth
+  vec2 lay = uPart < 0.5 ? vec2(vUv.y*2.0, vUv.x*1.5) : uPart > 4.5 ? vec2(vL.y*0.42, vUv.x*2.0) : vL.xz*0.7;
+  vec3 paint = texture(uPaint, lay).rgb; float br = paint.r - 0.5;
+  vec3 base, ink = rgb(0x1d0d14); float line = 0.0, bump = 0.0, shine = 0.0, sew = 0.0; vec3 yarn = rgb(0xf1cf92);
+  if (uPart < 0.5) {
+    float t = vUv.x, a = vUv.y*6.28319, x = abs(vL.x - swing(vL.z)), front = step(0.0, cos(a));
+    x = mix(0.66 - x, x, front);                              // keeps growing round the back, so nothing jumps
+    float cap = toeCap(vL), cnt = counter(vL), rnd = rand(vL), open = (0.085 + 0.03*smoothstep(0.45, 0.95, t) - x);
+    float stay = min(open + 0.13, (t - 0.372)*2.6);                     // the panel the eyelets are set in
+    float pad = smoothstep(1.125, 1.145, vL.y)*step(open, 0.0) + step(1.0001, t);
+    base = mix(rgb(0xb46a31), rgb(0xc0753a), cut(0.04, br + 0.05*n3));
+    base = mix(base, base*1.12, cut(0.56, n3 + 0.5*br)*0.5);                                  // scuffed pale
+    vec3 dark = mix(rgb(0x82461f), rgb(0x8f5028), cut(0.04, br + 0.05*n3));
+    base = mix(base, dark, max(cut(0.0, cap), cut(0.0, cnt)));
+    base = mix(base, dark*1.10, cut(0.0, stay));
+    base = mix(base, mix(rgb(0x733827), rgb(0x7f4029), cut(0.0, br)), cut(0.0, open)*front*step(0.392, t));  // tongue
+    base = mix(base, mix(rgb(0x55312f), rgb(0x5e3733), cut(0.06, br)), clamp(pad, 0.0, 1.0));                 // suede collar
+    sew = max(thread(-cap, a*0.40), thread(-cnt, vL.y)*step(vL.y, 0.95));
+    sew = max(sew, thread(0.055 - (open + 0.13), t*2.1)*front*step(0.40, t)*step(t, 0.93));
+    sew *= (1.0 - cut(0.0, rnd))*(1.0 - clamp(pad, 0.0, 1.0));
+    line = max(max(hair(cap, 0.0, 0.0075), hair(cnt, 0.0, 0.0075)), max(hair(stay, 0.0, 0.0065), hair(open, 0.0, 0.0085)*front*step(0.392, t)));
+    line = max(line, hair(vL.y, 1.135, 0.009)*step(open, 0.0));
+    line = max(line, hair(vL.y, 1.318, 0.008)*step(open, 0.0)*step(t, 1.0));
+    // creases over the ball of the foot, pressed darker where they fold
+    float fold = smoothstep(0.24, 0.29, t)*(1.0 - smoothstep(0.375, 0.41, t))*front;
+    line = max(line, fold*cut(0.60, -sin(t*190.0 + 1.6*sin(a*2.0) + 0.8*sin(a*5.0)) + 0.5*n1)*0.55);
+    line *= 1.0 - cut(0.0, rnd);
+    vec3 gum = mix(rgb(0x33283a), rgb(0x43354a), cut(0.1, n2));
+    base = mix(base, gum, cut(0.0, rnd)); line = max(line, hair(rnd, 0.0, 0.009));
+    // dust climbs the toe and heel
+    float dusty = cut(0.0, 0.40 + 0.10*smoothstep(0.7, 1.2, abs(vL.z - 0.25)) - vL.y + 0.45*br + 0.03*n3);
+    base = mix(base, rgb(0xb58b68), dusty*0.40);
+    bump = 0.10*n3; shine = 1.0 - clamp(pad, 0.0, 1.0);
+  } else if (uPart < 1.5) {
+    base = mix(rgb(0x2b2230), rgb(0x3a2e40), cut(0.0, n2));
+    base = mix(base, mix(rgb(0xb98a56), rgb(0xd0a268), cut(0.0, n1 + 0.4*n2)), step(0.135, vUv.y)*step(vUv.y, 0.217));   // crepe midsole
+    base = mix(base, rgb(0x5a3626), step(0.224, vUv.y));
+    line = max(hair(vUv.y, 0.139, 0.010), hair(vUv.y, 0.220, 0.007));
+    sew = step(0.236, vUv.y)*step(vUv.y, 0.258)*smoothstep(0.22, 0.28, abs(fract(vUv.x*13.0) - 0.5));
+    base = mix(base, rgb(0x9a7358), cut(0.18, 0.13 - vUv.y + 0.16*n1 + 0.10*n2)*step(vUv.y, 0.128)*0.60);                 // caked with earth
+  } else if (uPart < 2.5) {
+    base = mix(rgb(0xc4321f), rgb(0xe04a2c), cut(0.0, n.y));
+    base = mix(base, rgb(0xf4d9a4), step(0.72, fract(vUv.x*9.0 + 0.5*step(0.0, n.y)))*0.85);
+  } else if (uPart < 3.5) {
+    base = rgb(0xe8b04a); shine = 1.6;
+  } else if (uPart < 4.5) {
+    base = mix(rgb(0xd9ccb2), rgb(0xf0e6d0), cut(0.0, n1 + 0.3*n2));
+    float y = vUv.y + 0.010*n1;
+    base = mix(base, rgb(0xc23a2a), step(1.175, y)*step(y, 1.235));
+    base = mix(base, rgb(0x3f5a78), step(1.095, y)*step(y, 1.130));
+    line = cut(0.62, -cos(vUv.x*6.28319*33.0) + 0.35*n2)*0.50;                                // between the ribs
+    bump = 0.5*cos(vUv.x*6.28319*33.0);
+  } else {
+    base = mix(rgb(0x66714a), rgb(0x717d51), cut(0.03, br));
+    base = mix(base, base*0.80, cut(0.17, br + 0.03*n3)*0.7);
+    line = hair(vUv.y, 1.515, 0.010);
+    // creases that run up from the hem and stop
+    float fold = snoise(vec3(vUv.x*11.0 + 0.5*vL.y, vL.y*0.75, 4.0));
+    line = max(line, hair(fold, 0.0, 0.050*smoothstep(0.25, 0.75, n1 + 0.25))*step(1.54, vUv.y)*0.7);
+    sew = hair(vUv.y, 1.475, 0.006)*smoothstep(0.22, 0.28, abs(fract(vUv.x*42.0) - 0.5)); yarn = rgb(0xc9b67c);
+  }
+
+  // night blue from above, then the fire in steps, as on the stones
+  float moon = walkShadow(vW, n)*castShadow(vW, n);
+  float ndl = dot(n, uKeyDir) + 0.10*br + bump*0.06;
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.165, 0.150, 0.300), smoothstep(0.30, 0.34, ndl)*moon);
+  float reach = clamp(1.32 - fd/5.0, 0.0, 1.0);
+  float g = reach*(0.10 + 0.95*clamp(dot(n, L)*0.85 + 0.15, 0.0, 1.0))*uFire + 0.10*br + 0.012*n1 + bump*0.04 + 0.5*handLight(vW);
+  col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.15, g));
+  col = mix(col, base*vec3(0.98, 0.45, 0.24), cut(0.29, g));
+  col = mix(col, base*vec3(1.36, 0.80, 0.42), cut(0.46, g));
+  col = mix(col, base*vec3(1.62, 1.16, 0.66), cut(0.68, g));
+  col = mix(col, ink*mix(0.6, 1.0, cut(0.29, g)), line);
+  col = mix(col, col*0.45 + yarn*mix(vec3(0.05, 0.045, 0.10), vec3(0.80, 0.46, 0.26), smoothstep(0.18, 0.50, g)), sew*0.9);
+  // polish on the leather: the fire in it, and a sliver of moon
+  float sp = dot(n, normalize(L + v)) + 0.030*br;
+  col = mix(col, rgb(0xffb765)*reach, cut(0.945, sp)*min(shine, 1.0)*0.55*uFire);
+  col = mix(col, rgb(0xffe6b0)*reach, cut(0.982, sp)*min(shine, 1.0)*0.50);
+  col = mix(col, rgb(0x9298c8), cut(0.975, dot(n, normalize(uKeyDir + v)) + 0.02*br)*moon*min(shine, 1.0)*0.40);
+  float rim = cut(0.62, 1.0 - max(dot(n, v), 0.0) + 0.05*n1)*smoothstep(0.0, 0.5, dot(n.xz, L.xz));
+  col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.60);
+  float far = max(smoothstep(3.7, 8.6, length(vW.xz)), smoothstep(1.5, 3.2, vW.y));
+  o = vec4(mix(col, NIGHT, far), 1.0); oG = vec4(0.0);
+}"#
+    )
+}
+
+/// Dust: scalloped billows in flat tones, bright toward the fire, eaten away as they thin.
+pub fn dust_vs() -> String {
+    format!(
+        "{HEAD}{}",
+        r#"
+layout(location=0) in vec4 aAt; layout(location=1) in vec4 aIs;
+uniform mat4 uView; uniform mat4 uProj; uniform float uFire;
+out vec2 vQ; out vec2 vIs; out vec3 vSun; out vec2 vFar; out float vZ; out float vSize;
+void main(){
+  vec4 at = uView*vec4(aAt.xyz, 1.0);
+  vQ = aIs.xy; vIs = aIs.zw; vSize = aAt.w;
+  vec3 fire = (uView*vec4(0.0, 0.3, 0.1, 1.0)).xyz - at.xyz;
+  vSun = normalize(vec3(fire.xy, max(fire.z, 0.0)*0.6 + 0.4));
+  float d = length(aAt.xz);
+  vFar = vec2(clamp(1.30 - d/5.2, 0.0, 1.0)*uFire, smoothstep(3.6, 8.6, d));
+  at.xy += aIs.xy*aAt.w; vZ = -at.z;
+  gl_Position = uProj*at;
+}"#
+    )
+}
+
+pub fn dust_fs() -> String {
+    format!(
+        "{HEAD}{COMMON}{}",
+        r#"
+uniform highp sampler2D uDepth; uniform sampler2D uPaint; uniform vec2 uNF; uniform float uTime;
+in vec2 vQ; in vec2 vIs; in vec3 vSun; in vec2 vFar; in float vZ; in float vSize;
+layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+float lin(float d){ return 2.0*uNF.x*uNF.y/(uNF.y + uNF.x - (2.0*d - 1.0)*(uNF.y - uNF.x)); }
+void main(){
+  float life = vIs.x, seed = vIs.y*6.283, px = fwidth(vQ.x) + 1e-4, eat = smoothstep(0.22, 1.0, life);
+  vec2 q = vQ*1.02;
+  // a handful of balls melted together
+  float sum = 0.0, rim = 0.0; vec3 n = vec3(0.0);
+  for (int i = 0; i < 7; i++) {
+    float f = float(i), h = fract(sin(f*12.99 + seed*7.7)*43758.5), k = fract(h*57.3);
+    float a = f*2.399 + seed + (h - 0.5)*0.7 + life*(h - 0.5)*1.4;
+    vec2 c = i == 0 ? vec2(0.0) : vec2(cos(a), sin(a)*0.80)*mix(0.30, 0.50, k);
+    float r = i == 0 ? 0.56 : mix(0.30, 0.46, h);
+    vec2 d = (q - c)/r; float in_ = 1.0 - dot(d, d), w = exp(7.0*in_*r);
+    n += w*vec3(d, sqrt(max(in_, 0.02))); sum += w; rim += w*(1.0 - length(d))*r;
+  }
+  n = normalize(n/sum + vec3(q, 0.0)*0.9); rim /= sum;
+  vec3 t = texture(uPaint, q*0.20 + vec2(vIs.y*3.7, vIs.y*7.1) + life*vec2(0.05, -0.09)).rgb;
+  vec3 t2 = texture(uPaint, q*0.55 + vec2(vIs.y*5.1, vIs.y*2.3) - life*vec2(0.04, 0.07)).rgb;
+  float wisp = t.g*0.65 + t2.g*0.35;
+  float body = rim + 0.14*(wisp - 0.5) - eat*1.1*max(wisp - 0.62 + 0.62*eat, 0.0);
+  float cover = smoothstep(0.0, 0.13 + 0.24*eat, body);
+  if (cover < 0.004) discard;
+  float l = dot(n, vSun) + 0.45*(wisp - 0.5), w = 0.11;
+  vec3 shade = mix(s2l(vec3(0.17, 0.13, 0.27)), s2l(vec3(0.42, 0.24, 0.27)), smoothstep(0.05, 0.6, vFar.x));
+  vec3 mid = mix(s2l(vec3(0.22, 0.18, 0.33)), s2l(vec3(0.70, 0.42, 0.32)), smoothstep(0.05, 0.6, vFar.x));
+  vec3 lit = mix(s2l(vec3(0.27, 0.23, 0.38)), s2l(vec3(0.97, 0.70, 0.45)), smoothstep(0.05, 0.7, vFar.x));
+  vec3 col = mix(shade, mid, smoothstep(0.24 - w, 0.24 + w, l));
+  col = mix(col, lit, smoothstep(0.74 - w, 0.74 + w, l));
+  col = mix(col, vec3(0.0119, 0.0103, 0.0319), vFar.y);
+  float gap = lin(texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r) - vZ + vSize*0.35;
+  cover *= smoothstep(0.0, 0.16 + 0.25*vSize, gap)*mix(0.66, 0.30, eat)*(1.0 - 0.8*vFar.y);
+  o = vec4(col, cover); oG = vec4(0.0);
 }"#
     )
 }
@@ -604,14 +842,15 @@ pub fn hull_vs() -> String {
     format!(
         "{HEAD}{DEFORM}{}",
         r#"
-layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm;
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
 uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
+out float vUp;
 void main(){
-  vec4 wp = uModel * vec4(deform(aPos), 1.0);
+  vec4 wp = uModel * vec4(deform(aPos) + (uDeform.x > 2.5 && uDeform.w > 0.5 ? uFlop*aUv.y : vec3(0.0)), 1.0); vUp = wp.y;
   if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*aNrm), normalize(uSmear)));
   vec4 clip = uProj * uView * wp;
-  vec2 d = (uProj * vec4(normalize(uNrmMV * aNrm), 0.0)).xy * uRes;
+  vec2 d = (uProj * vec4(normalize(uNrmMV * turned(aPos, aNrm)), 0.0)).xy * uRes;
   float l = length(d);
   float pen = textureLod(uPaint, aPos.xz*0.83 + aPos.y*0.31 + floor(uTime*4.0)*0.37, 0.0).g;
   clip.xy += (l > 1e-5 ? d/l : vec2(0.0)) * uWidth*(0.40 + 1.2*pen) * 2.0 / uRes * clip.w;
@@ -624,17 +863,18 @@ pub fn hull_fs() -> String {
     format!(
         "{HEAD}{}",
         r#"
-uniform vec3 uCol; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-void main(){ o = vec4(uCol, 1.0); oG = vec4(0.0); }"#
+uniform vec3 uCol; uniform vec4 uDusk;                    // night colour, and how much of it at this distance
+in float vUp; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+void main(){ o = vec4(mix(uCol, uDusk.rgb, uDusk.a > 0.0 ? max(uDusk.a, smoothstep(1.5, 3.2, vUp)) : 0.0), 1.0); oG = vec4(0.0); }"#
     )
 }
 
 pub fn depth_vs() -> String {
     format!(
-        "{HEAD}{}",
+        "{HEAD}{DEFORM}{}",
         r#"
 layout(location=0) in vec3 aPos; uniform mat4 uModel; uniform mat4 uViewProj;
-void main(){ gl_Position = uViewProj*uModel*vec4(aPos, 1.0); }"#
+void main(){ gl_Position = uViewProj*uModel*vec4(uDeform.x > 2.5 ? deform(aPos) : aPos, 1.0); }"#
     )
 }
 
@@ -1057,7 +1297,7 @@ void main(){
     float a = (1.0 - smoothstep(0.36, 0.5, d))*vC.a;
     if (a < 0.01) discard;
     float hi = 1.0 - smoothstep(0.0, 0.22, length(c - vec2(-0.12, -0.12)));
-    o = vec4(mix(vC.rgb, vec3(1.0), hi*0.35), a);
+    o = vec4(mix(vC.rgb, vec3(1.0), hi*0.35*step(0.42, max(vC.r, max(vC.g, vC.b)))), a);
     oG = vec4(0.0);
   }
 }"#

@@ -112,6 +112,17 @@ impl Fx {
         self.sparks(at, n / 2 + 2, 0.9);
     }
 
+    /// Grit and small stones jumping off the ground, thrown mostly one way.
+    pub fn grit(&mut self, at: Vec3, way: Vec3, n: usize, weight: f32) {
+        for i in 0..n {
+            let d = self.dir_up(1.5) * self.r(0.7, 2.0) * weight + way * self.r(0.3, 1.0);
+            let off = Vec3::new(self.r(-0.45, 0.45), 0.02, self.r(-0.45, 0.45));
+            let (life, size) = (self.r(0.55, 1.0), self.r(0.020, 0.055));
+            let c = if i % 3 == 0 { Vec4::new(0.34, 0.22, 0.17, 1.0) } else { Vec4::new(0.17, 0.10, 0.10, 1.0) };
+            self.push(at + off, d, life, size, c, c * Vec4::new(0.8, 0.8, 0.8, 0.0), 7.0, 0.3, false);
+        }
+    }
+
     /// Warm additive sparks (glow), drifting up.
     pub fn sparks(&mut self, at: Vec3, n: usize, up: f32) {
         for _ in 0..n {

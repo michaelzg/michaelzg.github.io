@@ -2,10 +2,12 @@
 //! Blender-built models (GLB) painted by a hand-written WebGL2 pipeline.
 
 mod assets;
+mod dust;
 mod face;
 mod flame;
 mod fx;
 mod gfx;
+mod hiker;
 mod light;
 mod shaders;
 
@@ -18,6 +20,7 @@ use web_sys::{HtmlCanvasElement, WebGl2RenderingContext as GL, WebGlFramebuffer,
 
 use face::{Expr, Mood};
 use gfx::{Mesh, Msaa, Prog, Target};
+use hiker::{Cue, Look, Visit};
 use light::key_dir;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -78,6 +81,19 @@ struct Prim {
     kind: Kind,
     /// Half extents in the mesh's own space.
     half: Vec3,
+}
+
+/// Part of a boot, or of the leg in it. `part` picks the paint in `boot_fs`.
+struct Piece {
+    mesh: Mesh,
+    part: f32,
+}
+
+/// Models that come and go. They load after the scene is up.
+struct Visitors {
+    /// The left boot, its mirror image, and what's above the ankle.
+    boots: [Vec<Piece>; 2],
+    leg: Vec<Piece>,
 }
 
 struct Plume {
@@ -219,6 +235,10 @@ const NIGHT: u32 = 0x1a1831;
 
 const NEAR_FAR: Vec2 = Vec2::new(0.2, 40.0);
 
+/// Seconds a bootprint takes to blow away, and the shader's names for them.
+const PRINT_LIFE: f32 = 55.0;
+const PRINTS: [&str; 6] = ["uPrint[0]", "uPrint[1]", "uPrint[2]", "uPrint[3]", "uPrint[4]", "uPrint[5]"];
+
 /// Share of a toss spent winding up.
 const WINDUP: f32 = 0.12;
 
@@ -261,6 +281,8 @@ struct Progs {
     shell: Prog,
     wood: Prog,
     ground: Prog,
+    boot: Prog,
+    dust: Prog,
     hull: Prog,
     fire: Prog,
     fire_over: Prog,
@@ -315,6 +337,7 @@ pub struct App {
     sparks: (Mesh, i32),
     beads: (Mesh, i32),
     fire_box: Mesh,
+    fire_box_wide: Mesh,
     noise: WebGlTexture,
     plumes: Vec<Plume>,
     food: Vec<Food>,
@@ -413,7 +436,7 @@ pub struct App {
     flicker: f32,
     light: light::Light,
     /// The camera and size the fire was last drawn with, how many frames there have been, and the last one's length.
-    seen: Option<(f32, f32, f32, i32, i32)>,
+    seen: Option<(Vec3, Vec3, i32, i32)>,
     frames: u32,
     dt: f32,
     /// How high the fire is reaching just now.
@@ -425,6 +448,24 @@ pub struct App {
     i_pan: usize,
     i_root: usize,
     i_body: usize,
+    // ---- things that happen by themselves
+    visitors: Option<Visitors>,
+    visit: Option<Visit>,
+    visits: u32,
+    next_visit: f32,
+    /// The arm doing the mending, and how brightly it lights what's around it.
+    mender: Option<usize>,
+    hand_light: Vec4,
+    dust: dust::Dust,
+    /// Bootprints: x, z, heading, side of the body; and when each was made.
+    prints: Vec<(Vec4, f32)>,
+    /// The ground shaking: when, how hard.
+    quake: (f32, f32),
+    /// The bows of the laces, on springs.
+    flop: [(Vec3, Vec3, Vec3); 2],
+    /// The stones that get kicked, on the left and on the right, and the shape of every stone.
+    loose: [usize; 2],
+    shapes: HashMap<usize, Vec<Vec3>>,
 }
 
 fn err(e: impl ToString) -> JsValue {
@@ -482,6 +523,8 @@ impl App {
             shell: prog("shell", cel_vs(), shell_fs())?,
             wood: prog("wood", cel_vs(), wood_fs())?,
             ground: prog("ground", cel_vs(), ground_fs())?,
+            boot: prog("boot", cel_vs(), boot_fs())?,
+            dust: prog("dust", dust_vs(), dust_fs())?,
             hull: prog("hull", hull_vs(), hull_fs())?,
             fire: prog("fire", flame::box_vs(), flame::march_fs())?,
             fire_over: prog("fire over", flame::box_vs(), flame::over_fs())?,
@@ -565,6 +608,8 @@ impl App {
         let dummy = || points_mesh(&gl, &[0.0; 4], &[1.0; 4]);
         let (d1, d2, d3, d4) = (dummy(), dummy(), dummy(), dummy());
         let fire_box = box_mesh(&gl, flame::MIN, flame::MAX);
+        let fire_box_wide = box_mesh(&gl, flame::WIDE_MIN, flame::WIDE_MAX);
+        let dust = dust::Dust::new(&gl);
         let fxs = fx::Fx::new(&gl);
         let shell_mesh = names.get("EggShell").and_then(|&i| nodes[i].mesh);
         let noise = flame::noise(&gl);
@@ -583,6 +628,7 @@ impl App {
             sparks: d3,
             beads: d4,
             fire_box,
+            fire_box_wide,
             noise,
             plumes: Vec::new(),
             food: Vec::new(),
@@ -681,7 +727,27 @@ impl App {
             i_pan,
             i_root,
             i_body,
+            visitors: None,
+            visit: None,
+            visits: 0,
+            next_visit: 14.0,
+            mender: None,
+            hand_light: Vec4::ZERO,
+            dust,
+            prints: Vec::new(),
+            quake: (-99.0, 0.0),
+            flop: [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 2],
+            loose: [0; 2],
+            shapes: HashMap::new(),
         };
+        // the two stones that get kicked stand a little clear of the others
+        app.loose = [app.node("Stone8"), app.node("Stone5")];
+        for (i, at) in app.loose.into_iter().zip([Vec3::new(-1.97, -0.615, -1.47), Vec3::new(1.95, -0.605, -1.50)]) {
+            app.nodes[i].bt = at;
+            app.nodes[i].t = at;
+            let shape = app.nodes[i].mesh.map_or(Vec::new(), |m| asset.meshes[m].iter().flat_map(|p| p.pos.iter().map(|v| Vec3::from(*v))).collect());
+            app.shapes.insert(i, shape);
+        }
         app.update_world();
         app.build_effects(&asset);
         Ok(app)
@@ -777,6 +843,45 @@ impl App {
         }
     }
 
+    /// Load the models for things that happen now and then. Until this is called, nothing does.
+    pub fn add_visitors(&mut self, glb: &[u8]) -> Result<(), JsValue> {
+        let asset = assets::load(glb).map_err(err)?;
+        let gl = &self.gl;
+        let piece = |pr: &assets::Prim, mirror: bool| {
+            let x = if mirror { -1.0 } else { 1.0 };
+            let flip = |v: &[[f32; 3]]| v.iter().flat_map(|p| [p[0] * x, p[1], p[2]]).collect::<Vec<f32>>();
+            let uv: Vec<f32> = pr.uv.as_ref().map_or_else(|| vec![0.0; pr.pos.len() * 2], |u| u.iter().flatten().copied().collect());
+            let mut idx = pr.idx.clone();
+            if mirror {
+                idx.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+            }
+            let part = match pr.material.as_str() {
+                "M_Leather" => 0.0,
+                "M_Sole" => 1.0,
+                "M_Lace" => 2.0,
+                "M_Brass" => 3.0,
+                "M_Wool" => 4.0,
+                _ => 5.0,
+            };
+            Piece { mesh: gfx::mesh(gl, &[(0, 3, &flip(&pr.pos)), (1, 3, &flip(&pr.nrm)), (2, 2, &uv)], Some(&idx)), part }
+        };
+        let of = |start: &str, mirror: bool| -> Vec<Piece> {
+            asset.nodes.iter().filter(|n| n.name.starts_with(start)).filter_map(|n| n.mesh).flat_map(|m| asset.meshes[m].iter().map(|p| piece(p, mirror)).collect::<Vec<_>>()).collect()
+        };
+        let v = Visitors { boots: [of("Boot", false), of("Boot", true)], leg: of("Leg", false) };
+        if v.boots[0].is_empty() || v.leg.is_empty() {
+            return Err(err("no boots in the visitors' model"));
+        }
+        self.visitors = Some(v);
+        self.next_visit = self.next_visit.max(self.clock + 6.0);
+        Ok(())
+    }
+
+    /// Testing aid: send the hiker past now, to the right (1) or the left (-1).
+    pub fn debug_visit(&mut self, dir: f32) {
+        self.start_visit(if dir < 0.0 { -1.0 } else { 1.0 });
+    }
+
     /// Testing aid (#snack in the URL): every flip sends `n` pieces to the flame hands.
     pub fn force_drops(&mut self, n: u32) {
         self.forced_drops = n.min(2) as usize;
@@ -810,8 +915,8 @@ impl App {
         let arms: Vec<String> = self.arms.iter().map(|a| format!("\"{}:{:?}\"", ph(a.phase), a.item)).collect();
         let food: Vec<String> = self.food.iter().map(|f| format!("\"{}\"", fs(f.state))).collect();
         format!(
-            "{{\"t\":{:.2},\"flip\":{:.2},\"arms\":[{}],\"food\":[{}],\"mood\":\"{:?}\",\"snack\":{},\"chomp\":{:.2},\"chew_until\":{:.2},\"refill\":{}}}",
-            self.clock, self.saute_t, arms.join(","), food.join(","), self.mood, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on
+            "{{\"t\":{:.2},\"flip\":{:.2},\"arms\":[{}],\"food\":[{}],\"mood\":\"{:?}\",\"snack\":{},\"chomp\":{:.2},\"chew_until\":{:.2},\"refill\":{},\"visit\":{:.2}}}",
+            self.clock, self.saute_t, arms.join(","), food.join(","), self.mood, self.snack_on, self.chomp_t, self.chew_until.min(9999.0), self.refill_on, self.visit.as_ref().map_or(-1.0, |v| v.t)
         )
     }
 
@@ -890,7 +995,7 @@ impl App {
         // sometimes one or two pieces fly off the pan and a flame hand snatches each one
         let mut pool: Vec<usize> = (0..self.food.len()).filter(|&k| self.food[k].state == FState::Pan).collect();
         let roll = rng.next();
-        let want = if self.forced_drops > 0 { self.forced_drops } else if roll < 0.5 { 0 } else if roll < 0.85 { 1 } else { 2 };
+        let want = if self.visit.is_some() { 0 } else if self.forced_drops > 0 { self.forced_drops } else if roll < 0.5 { 0 } else if roll < 0.85 { 1 } else { 2 };
         let mut drops = Vec::new();
         while drops.len() < want && !pool.is_empty() {
             let i = (rng.next() * pool.len() as f32) as usize % pool.len();
@@ -998,12 +1103,18 @@ impl App {
             let rest = body_c + turn * (Vec3::new(side * 0.92, -0.05, 0.34) * squash);
             // he is fed from the side: the hand stops short of the corner of his mouth
             let beside = mouth + front * 0.10 + turn * Vec3::new(side * 0.52, -0.08, 0.0);
+            let mend = if self.mender == Some(a) { self.visit.as_ref().and_then(|v| v.hand(rest)) } else { None };
             let item = self.arms[a].item;
             let held = item.map(|k| self.food[k].state == FState::Held).unwrap_or(false);
             let catch = item.map(|k| turn * self.food[k].catch_pt).unwrap_or(rest);
             let arm = &mut self.arms[a];
             let u = ((t - arm.t0) / arm.dur).clamp(0.0, 1.0);
             match arm.phase {
+                APhase::Rest if mend.is_some() => {
+                    if let Some(m) = &mend {
+                        (arm.hand, arm.ext, arm.grip) = (m.at, m.ext, m.grip);
+                    }
+                }
                 APhase::Rest => {
                     arm.hand = rest;
                     arm.ext = 0.0;
@@ -1073,7 +1184,8 @@ impl App {
             arm.s = shoulder;
             let out = (turn.inverse() * (arm.hand - body_c)).x * side;
             let hook = 1.0 - smooth(0.70, 1.30, out);
-            arm.c = (shoulder + arm.hand) * 0.5 + turn * Vec3::new(side * (0.30 + 0.62 * hook), 0.16 - 0.34 * hook, 0.08 + 0.16 * hook);
+            arm.c = (shoulder + arm.hand) * 0.5 + turn * Vec3::new(side * (0.30 + 0.62 * hook), 0.16 - 0.34 * hook, 0.08 + 0.16 * hook)
+                + Vec3::Y * 0.42 * smooth(1.0, 2.3, arm.hand.distance(shoulder));   // a long reach arches over what's in the way
             let fore = (arm.hand - bez(arm.s, arm.c, arm.hand, 0.8)).normalize_or(turn * Vec3::new(side, 0.0, 0.0));
             arm.d = fore;
             arm.p = fore.cross(Vec3::Y).normalize_or(Vec3::Z);
@@ -1245,6 +1357,17 @@ impl App {
     }
 
     /// Coast the camera to rest.
+    /// The lens steps back while something is going on, so there's room to see it.
+    fn framing(&self) -> (Vec3, f32) {
+        let Some(v) = &self.visit else { return (self.target, self.radius) };
+        let k = v.wide();
+        let tall = 1.0 - smooth(0.75, 1.25, self.w as f32 / self.h as f32);
+        let right = Vec3::new(self.theta.cos(), 0.0, -self.theta.sin());
+        // toward the stone, whichever side of him that is from here
+        let side = right.dot(Vec3::X * v.dir);
+        (self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k, self.radius * (1.0 + k * (0.17 + 0.27 * tall)))
+    }
+
     fn orbit(&mut self, dt: f32) {
         let damp = 1.0 - (1.0f32 - 0.12).powf(dt * 60.0);
         if self.d_theta.abs() + self.d_phi.abs() < 1e-4 {
@@ -1261,8 +1384,11 @@ impl App {
         self.time += if self.reduced { dt * 0.35 } else { dt };
         let (t, tt) = (self.clock, self.time);
 
-        // he follows you round the fire, a beat late
-        let away = self.theta - self.head;
+        self.step_visit(dt);
+
+        // he follows you round the fire, a beat late, and turns toward whatever is going on
+        let aside = self.visit.as_ref().map_or(0.0, |v| 0.30 * v.turn() * self.theta.cos());
+        let away = self.theta + aside - self.head;
         self.head += away * (1.0 - (-3.2 * dt).exp());
         self.head = self.head.clamp(self.theta - 0.55, self.theta + 0.55);
 
@@ -1287,7 +1413,8 @@ impl App {
             .iter()
             .filter(|a| matches!(a.phase, APhase::Reach | APhase::Wait | APhase::Carry))
             .map(|a| Vec3::new(a.side * 0.05, 0.03, 0.05))
-            .fold(Vec3::ZERO, |a, b| a + b);
+            .fold(Vec3::ZERO, |a, b| a + b)
+            + self.mender.map_or(Vec3::ZERO, |a| self.face.r * self.arms[a].side * 0.16 * self.arms[a].ext);
         self.lean = self.lean.lerp(lean_goal, 1.0 - 0.02f32.powf(dt));
         self.nodes[root].t = self.nodes[root].bt
             + Vec3::Y * (0.018 * br + self.flare * 0.04)
@@ -1374,6 +1501,18 @@ impl App {
                 self.set_mood(Mood::Gobble);
             }
         }
+        let mut look = None;
+        if let Some(v) = &self.visit {
+            if t - self.saute_t > self.toss_dur {
+                let (mood, at) = v.mind();
+                look = Some(at);
+                self.after_flip.clear();
+                self.next_expr = t + 0.6;
+                if mood != self.mood {
+                    self.set_mood(mood);
+                }
+            }
+        }
         if t > self.next_expr && !self.snack_on && !self.refill_on {
             let (kind, dur) = match self.after_flip.pop() {
                 Some(next) => next,
@@ -1419,6 +1558,14 @@ impl App {
                 }
             }
             Mood::Content => goal.gaze = self.gaze,
+            _ => {}
+        }
+        if look.is_some() {
+            goal.heat *= 0.45;                              // a stone is heavy, but it isn't a flip
+        }
+        match look {
+            Some(Look::At(p)) => goal.gaze = self.gaze_at(p),
+            Some(Look::You) if self.mood == Mood::Deadpan => goal.gaze = Vec2::ZERO,
             _ => {}
         }
         // two drawings from one expression to the next, no more
@@ -1479,6 +1626,13 @@ impl App {
                 n.t = n.bt;
                 n.r = n.br;
             }
+            // each footfall rattles it on its perch
+            let (q, a) = (t - self.quake.0, self.quake.1);
+            if (0.0..0.9).contains(&q) {
+                let k = a * (-6.5 * q).exp();
+                n.t.y += 0.050 * k * (q * 34.0).sin().abs();
+                n.r *= Quat::from_axis_angle(axis, 0.034 * k * (q * 29.0).sin()) * Quat::from_axis_angle(handle, 0.026 * k * (q * 37.0).sin());
+            }
         }
         let pan_w = Mat4::from_scale_rotation_translation(self.nodes[pan].s, self.nodes[pan].r, self.nodes[pan].t);
         let pan_inv = pan_w.inverse();
@@ -1502,6 +1656,8 @@ impl App {
         let squash = self.nodes[self.i_body].s / self.nodes[self.i_body].bs;
         self.step_arms(t, mouth, body_c, squash);
         self.fx.update(dt);
+        self.dust.update(dt);
+        self.hand_light = self.mender.map_or(Vec4::ZERO, |a| self.arms[a].hand.extend(0.85 * self.arms[a].ext * self.flicker.clamp(0.8, 1.3)));
 
         // ---- every piece of food: in the pan, flying to a hand, held, eaten, or falling from the sky
         self.shells.clear();
@@ -1605,6 +1761,11 @@ impl App {
                                 let q = (PI * lt / 0.3).sin();
                                 sc = bs * Vec3::new(1.0 + 0.1 * q, 1.0 - 0.25 * q, 1.0 + 0.1 * q);
                             }
+                            // breakfast hops when the ground shakes, each piece a moment after the last
+                            let hop = (t - self.quake.0 - 0.012 * k as f32) / 0.17;
+                            if (0.0..1.0).contains(&hop) {
+                                n.t.y += 0.075 * self.quake.1 * 4.0 * hop * (1.0 - hop);
+                            }
                             n.s = sc;
                         }
                     }
@@ -1673,6 +1834,95 @@ impl App {
         self.place_face();
     }
 
+    fn start_visit(&mut self, dir: f32) {
+        if self.visitors.is_none() || self.visit.is_some() {
+            return;
+        }
+        let i = self.loose[if dir > 0.0 { 1 } else { 0 }];
+        let n = &self.nodes[i];
+        let stone = hiker::Stone { node: i, home: n.bt, rot: n.br, shape: self.shapes[&i].clone() };
+        self.visit = Some(Visit::new(stone, dir, self.visits));
+        self.visits += 1;
+        self.flop = [(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO); 2];
+    }
+
+    /// Run whatever is going on round the fire, or see whether it's time something did.
+    fn step_visit(&mut self, dt: f32) {
+        let t = self.clock;
+        self.prints.retain(|(_, born)| t - born < PRINT_LIFE);
+        let Some(mut v) = self.visit.take() else {
+            let quiet = !self.snack_on && !self.refill_on && t - self.saute_t > self.toss_dur + 3.0 && self.pointers.is_empty() && !self.reduced;
+            if t > self.next_visit && quiet {
+                self.start_visit(if self.visits % 2 == 0 { 1.0 } else { -1.0 });
+            }
+            return;
+        };
+        for cue in v.step(dt) {
+            match cue {
+                Cue::Step { at, along, weight, side } => {
+                    let sole = |z: f32| at + along * z;
+                    self.dust.stamp(sole(-0.6), sole(1.25), weight);
+                    self.fx.grit(sole(0.4), along, (weight * 12.0) as usize, weight);
+                    self.quake = (t, weight.min(1.3));
+                    self.pop.1 -= 0.9 * weight;
+                    if at.length() < 6.0 {
+                        if self.prints.len() == PRINTS.len() {
+                            self.prints.remove(0);
+                        }
+                        self.prints.push((Vec4::new(at.x, at.z, along.x.atan2(along.z), side), t));
+                    }
+                    if weight > 0.5 {
+                        // sparks jump off the logs
+                        for x in [-0.9, 0.2, 1.0] {
+                            self.fx.sparks(Vec3::new(x, -0.25, 0.75), (3.0 * weight) as usize, 0.8);
+                        }
+                    }
+                }
+                Cue::Push { at, along } => {
+                    self.dust.fling(at, -along * 0.8, 4, 0.8);
+                    self.fx.grit(at, -along * 1.5, 5, 0.6);
+                }
+                Cue::Kick { at, along } => {
+                    self.dust.fling(at, along * 1.3, 13, 1.25);
+                    self.fx.grit(at + Vec3::Y * 0.1, along * 2.4, 26, 1.2);
+                    self.quake = (t, 0.6);
+                }
+                Cue::Knock { at, weight } => {
+                    self.dust.stamp(at - Vec3::X * 0.12, at + Vec3::X * 0.12, 0.42 * weight);
+                    self.fx.grit(at, Vec3::ZERO, (9.0 * weight) as usize, 0.7);
+                    self.quake = (t, 0.35 * weight);
+                }
+            }
+        }
+        // the bows swing after the boots
+        for (k, f) in v.feet().into_iter().enumerate() {
+            let at = f.boot.transform_point3(Vec3::new(0.0, 1.2, 0.3));
+            let (x, vel, was) = self.flop[k];
+            let push = if was == Vec3::ZERO { Vec3::ZERO } else { (f.boot.inverse().transform_vector3((at - was) / dt.max(1e-3))).clamp_length_max(9.0) };
+            let vel = (vel + (-x * 190.0 - push * 9.0 + Vec3::Y * 2.0) * dt) * (-6.0 * dt).exp();
+            self.flop[k] = ((x + vel * dt).clamp_length_max(0.17), vel, at);
+        }
+        let (p, r) = v.stone();
+        let n = &mut self.nodes[v.stone.node];
+        (n.t, n.r) = (p, r);
+        // the arm on that side, as he stands when he starts to reach
+        if v.hand(Vec3::ZERO).is_none() {
+            self.mender = None;
+        } else if self.mender.is_none() {
+            let to = p - self.nodes[self.i_body].world.w_axis.truncate();
+            self.mender = Some(if to.dot(self.face.r) < 0.0 { 0 } else { 1 });
+        }
+        if v.over() {
+            let n = &mut self.nodes[v.stone.node];
+            (n.t, n.r) = (n.bt, n.br);
+            self.next_visit = t + self.rng.range(38.0, 70.0);
+            self.next_expr = t + 0.4;
+            self.mender = None;
+        } else {
+            self.visit = Some(v);
+        }
+    }
+
     /// The smear on a node: its own, or the one of the egg white its yolk rides on.
     fn smear(&self, ni: usize) -> Vec3 {
         let up = self.nodes[ni].parent.and_then(|p| self.smears.get(&p));
@@ -1680,9 +1930,10 @@ impl App {
     }
 
     fn camera(&self) -> (Mat4, Mat4, Vec3) {
-        let eye = self.target
-            + self.radius * Vec3::new(self.phi.sin() * self.theta.sin(), self.phi.cos(), self.phi.sin() * self.theta.cos());
-        let view = Mat4::look_at_rh(eye, self.target, Vec3::Y);
+        let (target, radius) = self.framing();
+        let eye = target
+            + radius * Vec3::new(self.phi.sin() * self.theta.sin(), self.phi.cos(), self.phi.sin() * self.theta.cos());
+        let view = Mat4::look_at_rh(eye, target, Vec3::Y);
         let proj = Mat4::perspective_rh_gl(self.fov, self.w as f32 / self.h as f32, NEAR_FAR.x, NEAR_FAR.y);
         (view, proj, eye)
     }
@@ -1695,7 +1946,37 @@ impl App {
             .v3("uFirePos", Vec3::new(0.0, 0.22, 0.12))
             .f("uFire", self.flicker.clamp(0.8, 1.35))
             .f("uTime", self.time)
+            .v4("uHand", self.hand_light)
+            .i("uShadow2", 6)
+            .m4("uShadowM2", &light::walk_matrix(self.walk_mid()))
+            .f("uWalk", if self.walking() { 1.0 } else { 0.0 })
             .v3("uCam", cam);
+    }
+
+    /// Whether there are boots to draw.
+    fn walking(&self) -> bool {
+        self.visitors.is_some() && self.visit.as_ref().is_some_and(|v| v.walking())
+    }
+
+    /// The middle of the passer-by's shadow map.
+    fn walk_mid(&self) -> Vec3 {
+        self.visit.as_ref().map_or(Vec3::ZERO, |v| {
+            let [a, b] = v.feet().map(|f| f.boot.w_axis.truncate());
+            (a + b) * 0.5 + Vec3::Y * 0.6
+        })
+    }
+
+    /// Every piece of both legs, with its place, its bend and the swing of its laces.
+    fn pieces<'a>(&self, who: &'a Visitors, feet: &[hiker::Foot; 2], mut each: impl FnMut(&'a Piece, &Mat4, Vec4, Vec2, Vec3)) {
+        for (k, f) in feet.iter().enumerate() {
+            for p in &who.boots[f.mirrored as usize] {
+                let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
+                each(p, &f.boot, Vec4::new(3.0, 0.0, 0.0, lace), f.bend, self.flop[k].0);
+            }
+            for p in &who.leg {
+                each(p, &f.leg, Vec4::ZERO, Vec2::ZERO, Vec3::ZERO);
+            }
+        }
     }
 
     /// Which way each mesh flexes: rashers sizzle, yolks and whites slosh.
@@ -1741,6 +2022,16 @@ impl App {
                 }
             }
         });
+        let feet = self.visit.as_ref().filter(|_| self.walking()).map(|v| v.feet());
+        let who = self.visitors.as_ref().zip(feet.as_ref());
+        if let Some((who, feet)) = who {
+            self.light.cast_walk(gl, &light::walk_matrix(self.walk_mid()), |u| {
+                self.pieces(who, feet, |p, m, deform, bend, flop| {
+                    u.m4("uModel", m).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop);
+                    p.mesh.draw(gl, GL::TRIANGLES);
+                });
+            });
+        }
         self.light.bind(gl);
 
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.msaa.fb));
@@ -1800,15 +2091,35 @@ impl App {
                         u.v2("uWob2", Vec2::new(wob.x, -wob.y) * 1.5);
                     }
                     Kind::Wood(w) => {
-                        u.f("uWood", w).f("uBurn", self.burn).f("uSeed", (ni % 7) as f32);
+                        let n = &self.nodes[ni];
+                        u.f("uWood", w).f("uBurn", self.burn).f("uSeed", (ni % 7) as f32).f("uReach", 3.1 + 1.9 * smooth(0.1, 0.9, n.t.distance(n.bt))).m4("uHome", &Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt));
                     }
                     Kind::Ground => {
                         u.v4("uLog0", self.logs[0]).v4("uLog1", self.logs[1]).v2("uLogR", self.log_r);
+                        u.v4("uSocket", self.visit.as_ref().map_or(Vec4::ZERO, |v| v.socket())).i("uPrints", self.prints.len() as i32);
+                        for (name, (at, born)) in PRINTS.iter().zip(&self.prints) {
+                            let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
+                            u.v4(name, at.truncate().extend(at.w * fresh.max(0.01)));
+                        }
+                        if let Some([a, b]) = &feet {
+                            u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
+                        }
                     }
                     Kind::Shell => {}
                 }
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
+        }
+
+        // ---- whoever is passing
+        if let Some((who, feet)) = who {
+            let u = self.p.boot.bind(gl);
+            self.lights(&u, cam);
+            u.m4("uViewProj", &vp).v3("uSmear", Vec3::ZERO);
+            self.pieces(who, feet, |p, m, deform, bend, flop| {
+                u.m4("uModel", m).m3("uNrmMat", &Mat3::from_mat4(*m)).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop).f("uPart", p.part);
+                p.mesh.draw(gl, GL::TRIANGLES);
+            });
         }
 
         // ---- raw eggs falling in their shells (during a refill)
@@ -1824,7 +2135,7 @@ impl App {
             }
             gl.cull_face(GL::FRONT);
             let h = self.p.hull.bind(gl);
-            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO).f("uWidth", 1.8 * dpr).v3("uCol", srgb(0x4a2018)).v3("uSmear", Vec3::ZERO).i("uPaint", 5);
+            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO).f("uWidth", 1.8 * dpr).v3("uCol", srgb(0x4a2018)).v4("uDusk", Vec4::ZERO).v3("uSmear", Vec3::ZERO).i("uPaint", 5);
             for m in &self.shells {
                 h.m4("uModel", m).m3("uNrmMV", &Mat3::from_mat4(view * *m).inverse().transpose());
                 for prim in &self.meshes[mi] {
@@ -1837,7 +2148,7 @@ impl App {
         // ---- ink: a darker mix of each thing's own colour, swelling and thinning like a pen
         gl.cull_face(GL::FRONT);
         let u = self.p.hull.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).i("uPaint", 5);
+        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDusk", Vec4::ZERO).i("uPaint", 5);
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].mesh else { continue };
             let model = self.nodes[ni].world;
@@ -1855,6 +2166,16 @@ impl App {
                 u.v4("uDeform", deform).v2("uWob", wob).f("uWidth", w * dpr).v3("uCol", srgb(col));
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
+        }
+        if let Some((who, feet)) = who {
+            u.v3("uSmear", Vec3::ZERO);
+            self.pieces(who, feet, |p, m, deform, bend, flop| {
+                let (w, col) = [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize];
+                let far = smooth(3.7, 8.6, Vec2::new(m.w_axis.x, m.w_axis.z).length()).max(0.001);
+                u.m4("uModel", m).m3("uNrmMV", &Mat3::from_mat4(view * *m).inverse().transpose()).v4("uDeform", deform).v2("uWob", bend).v3("uFlop", flop);
+                u.f("uWidth", w * dpr).v3("uCol", srgb(col)).v4("uDusk", srgb(NIGHT).extend(far));
+                p.mesh.draw(gl, GL::TRIANGLES);
+            });
         }
         gl.cull_face(GL::BACK);
 
@@ -1874,13 +2195,18 @@ impl App {
         {
             let body = &self.nodes[self.i_body];
             let squash = body.s / body.bs;
-            let fwd = (self.target - cam).normalize();
+            let fwd = (self.framing().0 - cam).normalize();
             let small = self.fire_scale();
             gl.disable(GL::DEPTH_TEST);
             gl.depth_mask(false);
             gl.cull_face(GL::FRONT);
             gl.active_texture(GL::TEXTURE1);
             gl.bind_texture(GL::TEXTURE_2D, Some(&rt.depth));
+            gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.flat));
+            gl.enable(GL::BLEND);
+            gl.disable(GL::CULL_FACE);
+            self.dust.draw(gl, &self.p.dust, &view, &proj, true, self.flicker.clamp(0.8, 1.35), tt);
+            gl.enable(GL::CULL_FACE);
             gl.active_texture(GL::TEXTURE3);
             gl.bind_texture(GL::TEXTURE_3D, Some(&self.noise));
             let shared = |p: &Prog| {
@@ -1902,11 +2228,15 @@ impl App {
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.fire.fb));
             gl.viewport(0, 0, rt.fire.w, rt.fire.h);
             // mixed into the last frame's fire, as a shutter would, unless the camera has moved since
-            let seen = Some((self.theta, self.phi, self.radius, self.w, self.h));
-            let mut keep = (-self.dt * 36.0).exp();
-            if self.seen != seen {
-                self.seen = seen;
-                keep = 0.0;
+            let seen = (cam, self.framing().0, self.w, self.h);
+            // a slow drift moves the picture by less than a pixel or two a frame, and may carry the mix along
+            let moved = match self.seen {
+                Some((c, t, w, h)) if (w, h) == (self.w, self.h) => c.distance(cam) + t.distance(seen.1),
+                _ => 1.0,
+            };
+            self.seen = Some(seen);
+            let keep = (-self.dt * 36.0).exp() * (1.0 - smooth(0.010, 0.030, moved));
+            if keep <= 0.0 {
                 gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[0.0; 4]);
             }
             gl.enable(GL::BLEND);
@@ -1914,8 +2244,10 @@ impl App {
             gl.blend_func(GL::CONSTANT_ALPHA, GL::ONE_MINUS_CONSTANT_ALPHA);
             shared(&self.p.fire);
             let u = self.p.fire.bind(gl);
-            u.v3("uBoxMin", flame::MIN)
-                .v3("uBoxMax", flame::MAX)
+            let far = self.mender.is_some();
+            let bx = if far { &self.fire_box_wide } else { &self.fire_box };
+            u.v3("uBoxMin", if far { flame::WIDE_MIN } else { flame::MIN })
+                .v3("uBoxMax", if far { flame::WIDE_MAX } else { flame::MAX })
                 .v3("uPan", self.nodes[self.i_pan].world.transform_point3(Vec3::ZERO))
                 .v3("uHeart", self.face.o - self.face.f * 0.38 - Vec3::Y * 0.10)
                 .f("uHot", self.expr.heat)
@@ -1940,7 +2272,7 @@ impl App {
                 .v3("uArmQ1", a1.q)
                 .v2("uArmG", Vec2::new(a0.grip, a1.grip))
                 .v2("uArmE", Vec2::new(a0.ext, a1.ext));
-            self.fire_box.draw(gl, GL::TRIANGLES);
+            bx.draw(gl, GL::TRIANGLES);
 
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.flat));
             gl.viewport(0, 0, self.w, self.h);
@@ -1969,11 +2301,15 @@ impl App {
                 .v4("uMark", Vec4::new(e.blush, e.sweat, e.vein, e.drool))
                 .v4("uMark2", Vec4::new(e.bubble, e.shine, self.spin, self.mumble_phase))
                 .v3("uFaceT", Vec3::new(e.tilt, self.face_off.x, self.face_off.y));
-            self.fire_box.draw(gl, GL::TRIANGLES);
+            bx.draw(gl, GL::TRIANGLES);
+            gl.disable(GL::CULL_FACE);
+            self.dust.draw(gl, &self.p.dust, &view, &proj, false, self.flicker.clamp(0.8, 1.35), tt);
+            gl.enable(GL::CULL_FACE);
             for unit in [GL::TEXTURE1, GL::TEXTURE2, GL::TEXTURE0] {
                 gl.active_texture(unit);
                 gl.bind_texture(GL::TEXTURE_2D, None);
             }
+            gl.active_texture(GL::TEXTURE0);
             gl.cull_face(GL::BACK);
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.deep));
             gl.enable(GL::DEPTH_TEST);

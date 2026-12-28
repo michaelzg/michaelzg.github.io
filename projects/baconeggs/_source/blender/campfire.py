@@ -464,4 +464,5 @@ def main():
     print(f"BUILT objects={len(bpy.data.objects)} tris={tris} glb={os.path.getsize(OUT_GLB)}")
 
 
-main()
+if __name__ == "__main__":
+    main()
