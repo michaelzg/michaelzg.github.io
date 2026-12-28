@@ -2,8 +2,10 @@
 //! Blender-built models (GLB) painted by a hand-written WebGL2 pipeline.
 
 mod assets;
+mod beetle;
 mod dust;
 mod face;
+mod firefly;
 mod flame;
 mod fx;
 mod gfx;
@@ -281,6 +283,9 @@ impl Arm {
     }
 }
 
+/// Direction of the skillet handle.
+const HANDLE: Vec3 = Vec3::new(-0.94, 0.0, 0.34);
+
 /// Camera limits: how far it tilts and zooms.
 const PHI: (f32, f32) = (0.40, 1.36);
 const ZOOM: (f32, f32) = (3.2, 12.5);
@@ -326,6 +331,8 @@ mod sound {
     pub const TUG: u32 = 1 << 11;
     pub const WHOOSH: u32 = 1 << 12;
     pub const LAND: u32 = 1 << 13;
+    pub const BREATH: u32 = 1 << 14;
+    pub const WHISPER: u32 = 1 << 15;
 
     pub fn pan(from: f32, to: f32, duration: f32) -> u32 {
         let due = |at: f32| from < at * duration && at * duration <= to;
@@ -402,6 +409,8 @@ struct Progs {
     ground: Prog,
     boot: Prog,
     fur: Prog,
+    beetle: Prog,
+    glow: Prog,
     dust: Prog,
     hull: Prog,
     fire: Prog,
@@ -468,6 +477,8 @@ pub struct App {
     order: Vec<usize>,
     meshes: Vec<Vec<Prim>>,
     quad: Mesh,
+    beetle: Mesh,
+    perches: Vec<Vec3>,
     empty: WebGlVertexArrayObject,
     embers: Option<Mesh>,
     burst: Option<Mesh>,
@@ -760,6 +771,8 @@ impl App {
             ground: prog("ground", cel_vs(), ground_fs())?,
             boot: prog("boot", cel_vs(), boot_fs())?,
             fur: prog("fur", cel_vs(), fur_fs())?,
+            beetle: prog("firefly", beetle::vs(), beetle::fs())?,
+            glow: prog("firefly glow", beetle::glow_vs(), beetle::glow_fs())?,
             dust: prog("dust", dust_vs(), dust_fs())?,
             hull: prog("hull", hull_vs(), hull_fs())?,
             fire: prog("fire", flame::box_vs(), flame::march_fs())?,
@@ -848,7 +861,10 @@ impl App {
         let shell_mesh = names.get("EggShell").and_then(|&i| nodes[i].mesh);
         let noise = flame::noise(&gl);
 
+        let beetle = beetle::mesh(&gl);
         let mut app = App {
+            beetle,
+            perches: Vec::new(),
             gl,
             p,
             nodes,
@@ -990,6 +1006,14 @@ impl App {
             app.shapes.insert(i, shape);
         }
         app.update_world();
+        // Save the actual crests after seating the two loose stones in their sockets.
+        for (i, node) in asset.nodes.iter().enumerate().filter(|(_, n)| n.name.starts_with("Stone")) {
+            let Some(mesh) = node.mesh else { continue };
+            let world = app.nodes[i].world;
+            let top = asset.meshes[mesh].iter().flat_map(|p| &p.pos)
+                .map(|&v| world.transform_point3(v.into())).max_by(|a, b| a.y.total_cmp(&b.y));
+            if let Some(p) = top { app.perches.push(p); }
+        }
         app.build_effects(&asset, get)?;
         Ok(app)
     }
@@ -1126,7 +1150,7 @@ impl App {
         Ok(())
     }
 
-    /// Send for a visitor (0 the hiker, 1 the raccoon). They come at once, or as soon as the fire is free.
+    /// Send for a visitor (0 the hiker, 1 the raccoon, 2 the firefly). They come at once, or as soon as the fire is free.
     pub fn send_for(&mut self, kind: usize) {
         if kind < guest::KINDS && self.on_stage() != kind as i32 {
             self.sent_for = Some(kind);
@@ -1476,6 +1500,11 @@ impl App {
             arm.d = fore;
             arm.p = fore.cross(Vec3::Y).normalize_or(Vec3::Z);
             arm.q = arm.p.cross(fore).normalize_or(Vec3::Y);
+            if self.mender == Some(a) {
+                if let Some(Guest::Firefly(v)) = &self.visit {
+                    (arm.d, arm.p) = v.fingers();
+                }
+            }
         }
     }
 
@@ -1635,6 +1664,12 @@ impl App {
     fn visit_framing(&self) -> (Vec3, f32) {
         let Some(v) = &self.visit else { return (self.target, self.radius) };
         let k = v.wide();
+        if let Guest::Firefly(reply) = v {
+            // A small push in for the two lights. Don't pull someone out of a close-up.
+            let room = (self.size.w as f32 / self.size.h as f32).min(1.0);
+            let closer = (self.radius - 7.2).clamp(0.0, 3.1) * room;
+            return (self.target + reply.focus() * k, self.radius - closer * k);
+        }
         let tall = 1.0 - smooth(0.75, 1.25, self.size.w as f32 / self.size.h as f32);
         let right = Vec3::new(self.theta.cos(), 0.0, -self.theta.sin());
         // toward the stone, whichever side of him that is from here
@@ -1676,7 +1711,11 @@ impl App {
         self.step_visit(dt);
 
         // he follows you round the fire, a beat late, and turns toward whatever is going on
-        let aside = self.visit.as_ref().map_or(0.0, |v| 0.30 * v.turn() * self.theta.cos());
+        let reply = self.visit.as_ref().and_then(Guest::firefly);
+        let aside = self.visit.as_ref().map_or(0.0, |v| {
+            let side = reply.map_or(self.theta.cos(), |r| r.focus().normalize().dot(self.face.r));
+            0.30 * v.turn() * side
+        });
         let away = self.theta + aside - self.head;
         self.head += away * (1.0 - (-3.2 * dt).exp());
         self.head = self.head.clamp(self.theta - 0.55, self.theta + 0.55);
@@ -1704,6 +1743,7 @@ impl App {
             .filter(|a| matches!(a.phase, APhase::Reach | APhase::Wait | APhase::Carry))
             .map(|a| Vec3::new(a.side * 0.05, 0.03, 0.05))
             .fold(Vec3::ZERO, |a, b| a + b)
+            + reply.map_or(Vec3::ZERO, |v| v.lean())
             + self.mender.map_or(Vec3::ZERO, |a| self.face.r * self.arms[a].side * 0.16 * self.arms[a].ext);
         self.lean = self.lean.lerp(lean_goal, 1.0 - 0.02f32.powf(dt));
         self.nodes[root].t = self.nodes[root].bt
@@ -1772,6 +1812,10 @@ impl App {
         }
         let mk = t - self.mumble_t;
         self.mumble = if (0.0..1.3).contains(&mk) { (mk / 1.3 * PI).sin() } else { 0.0 };
+        if let Some(reply) = reply {
+            self.lid = reply.lid();
+            self.mumble = 0.0;
+        }
         self.mumble_phase += dt * (1.2 + 9.0 * self.mumble + 4.0 * self.expr.wave);
 
         self.place_face();
@@ -1901,7 +1945,7 @@ impl App {
         self.bang = if (0.0..1.3).contains(&hit) { (1.0 - hit / 1.3).powi(2) } else { 0.0 };
         self.boost = if (0.8..2.6).contains(&su) { 1.0 - (su - 0.8) / 1.8 } else { 0.0 };
         let pan = self.i_pan;
-        let handle = Vec3::new(-0.94, 0.0, 0.34);
+        let handle = HANDLE;
         let axis = Vec3::new(0.34, 0.0, 0.94);
         {
             let (lift, tilt, push) = (self.toss_lift, self.toss_tilt, self.toss_push);
@@ -1948,7 +1992,8 @@ impl App {
         self.step_arms(t, mouth, body_c, squash);
         self.fx.update(dt);
         self.dust.update(dt);
-        self.hand_light = self.mender.map_or(Vec4::ZERO, |a| self.arms[a].hand.extend(0.85 * self.arms[a].ext * self.flicker.clamp(0.8, 1.3)));
+        let strength = if matches!(self.visit, Some(Guest::Firefly(_))) { 0.23 } else { 0.85 };
+        self.hand_light = self.mender.map_or(Vec4::ZERO, |a| self.arms[a].hand.extend(strength * self.arms[a].ext * self.flicker.clamp(0.8, 1.3)));
 
         // ---- every piece of food: in the pan, flying to a hand, held, eaten, or falling from the sky
         self.shells.clear();
@@ -2201,7 +2246,12 @@ impl App {
                 let dir = if self.rng.next() < 0.5 { 1.0 } else { -1.0 };
                 self.start_hike(dir)
             }
-            _ => self.start_raid(),
+            1 => self.start_raid(),
+            2 => {
+                self.begin(Guest::Firefly(firefly::Reply::new(&self.perches, self.theta, self.visits[2], self.reduced)));
+                true
+            }
+            _ => return,
         };
         if came {
             self.sent_for = None;
@@ -2220,6 +2270,8 @@ impl App {
         };
         for cue in v.step(dt) {
             match cue {
+                Cue::Breath => self.pending_sounds |= sound::BREATH,
+                Cue::Whisper => self.pending_sounds |= sound::WHISPER,
                 Cue::Step { at, along, weight, side } => {
                     let sole = |z: f32| at + along * z;
                     self.dust.stamp(sole(-0.6), sole(1.25), weight);
@@ -2277,6 +2329,7 @@ impl App {
         }
         match &v {
             Guest::Hiker(v) => self.follow_hiker(v, dt),
+            Guest::Firefly(_) => {}
             Guest::Thief(v) => {
                 // the rasher is theirs from when a hand closes on it until it's back in the pan
                 let held = v.rasher().is_some();
@@ -2488,6 +2541,14 @@ impl App {
             self.lights(&prog.bind(gl), cam, &vp, walk.as_ref());
         }
 
+        let reply = self.visit.as_ref().and_then(Guest::firefly);
+        let green = reply.map_or(Vec4::ZERO, |v| v.lantern());
+        let gold = reply.map_or(Vec4::ZERO, |v| v.ember());
+        let (tail, puff) = reply.map_or((Vec4::ZERO, Vec4::ZERO), |v| v.breath(self.mouth_world()));
+        for prog in [&p.iron, &p.wood, &p.ground] {
+            prog.bind(gl).v4("uGreen", green).v4("uGold", gold).v4("uBreath", puff);
+        }
+
         // ---- opaque cels
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
@@ -2642,6 +2703,32 @@ impl App {
         }
         gl.cull_face(GL::BACK);
 
+        if let Some(v) = reply {
+            gl.disable(GL::CULL_FACE);
+            let (model, wing) = v.insect(green.truncate());
+            self.p.beetle.bind(gl).m4("uViewProj", &vp).m4("uModel", &model)
+                .v3("uCam", cam).f("uWing", wing).f("uLight", green.w).f("uFade", v.fade());
+            self.beetle.draw(gl, GL::TRIANGLES);
+
+            gl.enable(GL::BLEND);
+            gl.blend_func(GL::ONE, GL::ONE);
+            gl.depth_mask(false);
+            let glow = self.p.glow.bind(gl);
+            glow.m4("uView", &view).m4("uProj", &proj);
+            let light = |source: Vec4, radius: f32, core: f32, tint: Vec3| {
+                if source.w <= 0.0 { return; }
+                glow.v4("uSource", source).f("uRadius", radius).f("uCore", core).v3("uTint", tint);
+                self.quad.draw(gl, GL::TRIANGLES);
+            };
+            let lime = Vec3::new(0.49, 1.0, 0.092);
+            light(green, 0.49, 0.11, lime);
+            light(gold, 0.36 + 0.11 * gold.w, 0.145, Vec3::new(1.0, 0.52, 0.043));
+            for (mote, size) in v.echoes() { light(mote, 0.39 * size, 0.094, lime); }
+            gl.depth_mask(true);
+            gl.disable(GL::BLEND);
+            gl.enable(GL::CULL_FACE);
+        }
+
         // ---- resolve, so the fire can see how far away everything is
         gl.bind_framebuffer(GL::READ_FRAMEBUFFER, Some(&rt.msaa.fb));
         let blit = |from: u32, to: &WebGlFramebuffer, mask: u32| {
@@ -2705,7 +2792,8 @@ impl App {
             gl.blend_func(GL::CONSTANT_ALPHA, GL::ONE_MINUS_CONSTANT_ALPHA);
             shared(&self.p.fire);
             let u = self.p.fire.bind(gl);
-            let far = self.mender.is_some();
+            let far = self.mender.is_some() || puff.w > 0.0;
+            u.v4("uBreath", puff).v4("uTail", tail).f("uPinch", if reply.is_some() { 1.0 } else { 0.0 });
             let bx = if far { &self.fire_box_wide } else { &self.fire_box };
             u.v3("uBoxMin", if far { flame::WIDE_MIN } else { flame::MIN })
                 .v3("uBoxMax", if far { flame::WIDE_MAX } else { flame::MAX })

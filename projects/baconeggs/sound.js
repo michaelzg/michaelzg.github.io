@@ -7,6 +7,31 @@ const files = ['night', 'fire', 'skillet', 'moments'];
 // flare, landing. The last four cells alternate with their first takes.
 const alternate = { 7: 14, 5: 15, 3: 16, 10: 17 };
 
+// These are cue bits, separate from the alternate takes in moments.mp3.
+const PUFF = 14, PULSE = 15;
+
+// Soft air through two low-pass filters, or a tiny glassy ping with an airy attack.
+function replySound(context, puff) {
+  const rate = context.sampleRate;
+  const buffer = context.createBuffer(1, Math.round(rate * 0.8), rate);
+  const samples = buffer.getChannelData(0);
+  let air = 0, breath = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate;
+    const cutoff = puff ? 0.045 + 0.18 * Math.exp(-10 * t) : 0.45;
+    air += (Math.random() * 2 - 1 - air) * cutoff;
+    breath += (air - breath) * cutoff;
+    if (puff) {
+      samples[i] = 0.42 * breath * (1 - Math.exp(-32 * t)) * Math.exp(-6.5 * t);
+    } else {
+      const phase = 2 * Math.PI * (1390 * t + 2.8 * Math.exp(-96 * t));
+      const glint = Math.sin(phase) + 0.25 * Math.sin(2.33 * phase) * Math.exp(-16 * t);
+      samples[i] = 0.024 * (glint + 0.6 * breath) * (1 - Math.exp(-150 * t)) * Math.exp(-8 * t);
+    }
+  }
+  return buffer;
+}
+
 function bus(context, output, volume) {
   const node = context.createGain();
   node.gain.value = volume;
@@ -29,6 +54,7 @@ function createMixer() {
   const loading = new Map();
   const previous = new Map();
   const voices = new Set();
+  const reply = {};
   let moments, heat, sleep, active;
 
   async function load(name) {
@@ -51,18 +77,21 @@ function createMixer() {
   }
 
   function play(index) {
+    const soft = index === PUFF || index === PULSE;
+    if (!soft && !moments) return;
     const last = previous.get(index);
     // Multiple sparks or paws can land in very quick succession.
     if (last && context.currentTime - last.time < 0.12) return;
     const slot = last?.slot === index ? alternate[index] ?? index : index;
     previous.set(index, { slot, time: context.currentTime });
     const source = context.createBufferSource();
-    source.buffer = moments;
-    source.playbackRate.value = 0.94 + Math.random() * 0.12;
+    source.buffer = soft ? (reply[index] ??= replySound(context, index === PUFF)) : moments;
+    if (!soft) source.playbackRate.value = 0.94 + Math.random() * 0.12;
     source.connect(channels.action);
     voices.add(source);
     source.onended = () => voices.delete(source);
-    source.start(0, slot, 0.96);
+    if (soft) source.start();
+    else source.start(0, slot, 0.96);
   }
 
   return {
@@ -96,7 +125,7 @@ function createMixer() {
         heat = contact;
         fade(skillet, 0.78 * heat, 0.06);
       }
-      if (!moments || !cues || context.state !== 'running') return;
+      if (!cues || context.state !== 'running') return;
       for (let bit = 0; cues; bit++, cues >>>= 1) {
         if (cues & 1) play(bit);
       }

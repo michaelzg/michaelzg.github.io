@@ -16,7 +16,7 @@ pub const MAX: glam::Vec3 = glam::Vec3::new(2.05, 2.75, 2.05);
 
 /// The same with room for an arm at full stretch.
 pub const WIDE_MIN: glam::Vec3 = glam::Vec3::new(-3.55, -0.62, -2.45);
-pub const WIDE_MAX: glam::Vec3 = glam::Vec3::new(3.55, 2.75, 2.05);
+pub const WIDE_MAX: glam::Vec3 = glam::Vec3::new(3.55, 2.75, 2.65);
 
 pub fn box_vs() -> String {
     format!(
@@ -62,6 +62,7 @@ float iron(float h){ return 0.84 + 0.25*smoothstep(-0.05, 0.19, h); }
 uniform vec3 uArmS0; uniform vec3 uArmC0; uniform vec3 uArmH0; uniform vec3 uArmD0; uniform vec3 uArmP0; uniform vec3 uArmQ0;
 uniform vec3 uArmS1; uniform vec3 uArmC1; uniform vec3 uArmH1; uniform vec3 uArmD1; uniform vec3 uArmP1; uniform vec3 uArmQ1;
 uniform vec2 uArmG; uniform vec2 uArmE;
+uniform vec4 uBreath, uTail; uniform float uPinch;
 // a stream of fire from his side to a hand that is little more than three licks closing round the food
 float limb(vec3 p, vec3 S, vec3 C, vec3 H, vec3 D, vec3 P, vec3 Q, float g, float e){
   if (e < 0.02) return 9.0;
@@ -74,6 +75,21 @@ float limb(vec3 p, vec3 S, vec3 C, vec3 H, vec3 D, vec3 P, vec3 Q, float g, floa
     d = smin(d, cone(p, a, b, ra, rb), 0.03); a = b; ra = rb;
   }
   d = smin(d, length(p - H) - 0.125*e, 0.06);
+  if (uPinch > 0.5) {
+    // Two fine curls, opening apart, then closing just short of the ember.
+    // Their bisector D and the position of the light come from the same pose.
+    for (int i = 0; i < 2; i++) {
+      vec3 side = P*(i == 0 ? -1.0 : 1.0);
+      float off = i == 0 ? 0.02 : -0.01;
+      vec3 bend = H + (D*(0.19 + off) + side*mix(0.19, 0.15, g))*e;
+      vec3 curl = H + (D*(0.29 + off) + side*mix(0.25, 0.14, g))*e;
+      vec3 tip = H + (D*(0.37 + off) + side*mix(0.29, 0.072, g))*e;
+      d = smin(d, cone(p, H, bend, 0.086*e, 0.052*e), 0.036);
+      d = smin(d, cone(p, bend, curl, 0.052*e, 0.037*e), 0.031);
+      d = smin(d, cone(p, curl, tip, 0.037*e, 0.023*e), 0.020);
+    }
+    return d;
+  }
   float L = 0.27*e*(1.0 - 0.40*g);
   vec3 f1 = normalize(mix(D + P*0.8 + Q*0.25, D*0.4 + P*0.40 - Q*0.90, g));
   vec3 f2 = normalize(mix(D - P*0.8 + Q*0.25, D*0.4 - P*0.40 - Q*0.90, g));
@@ -129,14 +145,25 @@ float heat(vec3 p, out float clear, out float limbs){
     if (pf > 0.02) T = smax(T, (0.34*pf - length(vec3(l.x - 0.62*sd, p.y - uBody.y - 0.02, l.y - 0.72)))/0.2, 0.2);
   }
 
+  if (uBreath.w > 0.001) {
+    // A hot little billow that rolls up off the stone with the same turbulence as his body.
+    vec3 wind = (c.xyz - 0.5)*0.28 + (b.xyz - 0.5)*vec3(0.44, 0.90, 0.44);
+    float puff = cone(p + wind*uBreath.w, uTail.xyz, uBreath.xyz, uTail.w, uBreath.w);
+    clear = min(clear, puff - 0.38);
+    limbs = 1.0 - smoothstep(-0.06, 0.04, puff);
+    T = smax(T, min(1.6, -puff/0.16) + (sheet - 0.25)*uBreath.w, 0.14);
+  }
   if (uArmE.x + uArmE.y > 0.02) {
     vec3 ap = p + (c.xyz - 0.5)*vec3(0.10, 0.0, 0.10); ap.y -= (b.w - 0.32)*0.26*(0.4 + c.y);   // fire licks up off the top of an arm
+    // He steadies the ends of his fingers.
+    if (uPinch > 0.5) ap = mix(p, ap, 0.22);
     float ar = min(limb(ap, uArmS0, uArmC0, uArmH0, uArmD0, uArmP0, uArmQ0, uArmG.x, uArmE.x),
                    limb(ap, uArmS1, uArmC1, uArmH1, uArmD1, uArmP1, uArmQ1, uArmG.y, uArmE.y));
     clear = min(clear, ar - 0.50);
     // hotter and thicker than the body, so a hand still reads when it crosses in front of him
-    limbs = smoothstep(0.03, -0.05, ar);
-    T = smax(T, min(0.32 - ar/0.105, 1.35) + (n - 0.5)*0.8, 0.40);
+    limbs = (1.0 - smoothstep(-0.05, 0.03, ar))*(1.0 + 0.9*uPinch);
+    float armHeat = (0.32 - ar/0.105)*(1.0 + 0.72*uPinch);
+    T = smax(T, min(armHeat, 1.35) + (n - 0.5)*0.8, 0.40);
   }
   if (p.y < 0.9) T = smax(T, min(max(wick(p, uLog0, sheet, n, 0.13), wick(p, uLog1, sheet, n, 0.57)), 0.95), 0.20);
   // the heart sits behind his face

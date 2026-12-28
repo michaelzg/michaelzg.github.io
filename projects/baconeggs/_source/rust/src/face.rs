@@ -68,13 +68,19 @@ pub enum Mood {
     Alert,
     Cross,
     Deadpan,
+    Wonder,
+    Blow,
+    Sheepish,
+    Careful,
+    Tender,
 }
 
 impl Mood {
-    pub const ALL: [Mood; 15] = [
+    pub const ALL: [Mood; 20] = [
         Mood::Content, Mood::Confused, Mood::Dizzy, Mood::Surprised, Mood::Happy, Mood::Sleepy,
         Mood::Gobble, Mood::Chew, Mood::Smug, Mood::Hungry, Mood::Effort, Mood::Ouch,
         Mood::Alert, Mood::Cross, Mood::Deadpan,
+        Mood::Wonder, Mood::Blow, Mood::Sheepish, Mood::Careful, Mood::Tender,
     ];
 }
 
@@ -242,6 +248,31 @@ impl Expr {
                 vein: 1.0,
                 puff: Vec2::splat(0.35),
                 ..r
+            },
+            Mood::Wonder => Expr {
+                open: Vec2::splat(1.08), size: Vec2::splat(1.04), shine: 0.85,
+                brow: Vec4::new(-0.27, 0.036, -0.16, 0.045), tilt: -0.062,
+                wide: 0.40, gape: 0.34, round: 1.0, smile: 0.08, wave: 0.0, ..r
+            },
+            Mood::Blow => Expr {
+                open: Vec2::splat(0.77), low: Vec2::splat(0.16), puff: Vec2::splat(0.94),
+                brow: Vec4::new(0.14, 0.0, 0.14, 0.0), heat: 0.46,
+                wide: 0.44, smile: 0.0, gape: 0.58, round: 1.0, wave: 0.0, ..r
+            },
+            Mood::Sheepish => Expr {
+                open: Vec2::new(0.62, 0.69), slant: Vec2::splat(-0.48),
+                brow: Vec4::new(-0.49, -0.01, -0.44, 0.016), tilt: 0.108, blush: 1.0,
+                wide: 0.62, smile: -0.14, skew: -0.82, wave: 0.54, ..r
+            },
+            Mood::Careful => Expr {
+                open: Vec2::new(0.76, 0.86), low: Vec2::splat(0.09), shine: 0.32,
+                brow: Vec4::new(0.14, -0.01, -0.24, 0.018), tilt: -0.04,
+                wide: 0.34, smile: 0.04, round: 0.90, gape: 0.15, wave: 0.0, ..r
+            },
+            Mood::Tender => Expr {
+                open: Vec2::splat(0.87), low: Vec2::splat(0.21), shine: 0.76, blush: 0.82,
+                brow: Vec4::new(-0.28, 0.018, -0.22, 0.016), tilt: -0.055,
+                wide: 0.94, smile: 0.92, wave: 0.02, ..r
             },
             Mood::Deadpan => Expr { open: Vec2::splat(0.47), low: Vec2::splat(0.05), brow: Vec4::new(-0.02, -0.004, -0.02, -0.004), wide: 0.56, smile: -0.05, wave: 0.0, ..r },
             Mood::Ouch => Expr { squeeze: 1.0, brow: Vec4::new(-0.30, 0.012, -0.30, 0.012), wide: 0.92, smile: -0.45, gape: 0.66, round: 0.55, wave: 0.35, teeth: 2.0, fang: 0.0, sweat: 1.0, blush: 0.7, ..r },
