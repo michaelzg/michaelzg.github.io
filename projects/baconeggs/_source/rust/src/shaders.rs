@@ -398,7 +398,7 @@ pub fn oil_fs() -> String {
         r#"
 uniform vec4 uS0; uniform vec4 uS1; uniform vec4 uS2; uniform vec3 uHL; uniform vec3 uHW;
 uniform vec4 uE0; uniform vec4 uE1; uniform vec4 uE2; uniform float uBoost;
-uniform vec3 uOnS; uniform vec3 uOnE;                      // 1 while that piece lies on the iron
+uniform vec3 uOnS; uniform vec3 uOnE; uniform float uHeat;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 float strip(vec2 p, vec4 s, float hl, float hw){
   vec2 d = p - s.xy; vec2 q = vec2(dot(d, s.zw), dot(d, vec2(-s.w, s.z)));
@@ -408,7 +408,7 @@ float strip(vec2 p, vec4 s, float hl, float hw){
 // a bubble's whole life happens on its own clock: swell, sit, burst into a broken ring
 void fizz(inout vec3 col, vec2 p, float scale, float seed, float dens){
   vec4 b = cell(p, scale, seed, 0.16, 0.42);
-  if (b.y > dens) return;
+  if (dens <= 0.0 || b.y > dens) return;
   float life = fract(uTime*(0.45 + 0.9*fract(b.y*91.0))*(1.0 + uBoost) + b.y*57.0);
   float grow = smoothstep(0.0, 0.35, life), pop = step(0.86, life);
   float rr = length(b.zw)/max(grow*(1.0 + pop*0.35), 0.05);
@@ -429,8 +429,11 @@ void main(){
   vec3 ve = vec3(length(p - uE0.xy) - uE0.z, length(p - uE1.xy) - uE1.z, length(p - uE2.xy) - uE2.z);
   float db = min(min(vb.x, vb.y), vb.z), d = min(db, min(min(ve.x, ve.y), ve.z));
   // the same, counting only what is lying there now: the fat stays put, the frying follows the food
-  vec3 nb = vb + 3.0*(1.0 - uOnS), ne = ve + 3.0*(1.0 - uOnE);
+  // Egg radii change as the whites spread. Keep the pool itself still.
+  vec3 nb = mix(vec3(3.0), vb, greaterThan(uOnS, vec3(0.0)));
+  vec3 ne = mix(vec3(3.0), ve - vec3(uE0.w, uE1.w, uE2.w), greaterThan(uOnE, vec3(0.0)));
   float now = min(min(min(nb.x, nb.y), nb.z), min(min(ne.x, ne.y), ne.z));
+  float wet = min(1.0, dot(step(nb, vec3(now)), uOnS) + dot(step(ne, vec3(now)), uOnE));
   // iron: the lathe left rings in it
   vec3 col = mix(rgb(0x1a1522), rgb(0x2b2434), cut(0.05, n1 + 0.4*n3));
   float turned = abs(fract(r*31.0 + 0.10*n2) - 0.5)*2.0;
@@ -453,12 +456,12 @@ void main(){
   float crumb = step(k.y, 0.22*(1.0 - smoothstep(0.0, 0.30, db)));
   col = mix(col, rgb(0x33140c), disc(k.x - 0.0012*sin(atan(k.w, k.z)*3.0 + k.y*50.0), length(fwidth(p))*0.55)*crumb);
   // fizz, thickest against the food
-  float near = (1.0 - smoothstep(0.0, 0.115, now))*smoothstep(-0.10, -0.02, now);
-  fizz(col, p, 11.0, 1.0, (0.10 + 0.50*near + 0.25*uBoost)*inPool);
-  fizz(col, p + 0.5, 21.0, 2.0, (0.03 + 0.74*near + 0.25*uBoost)*inPool);
-  fizz(col, p, 38.0, 4.0, 0.85*(1.0 - smoothstep(0.0, 0.055, now))*smoothstep(-0.06, -0.01, now)*inPool);
+  float near = (1.0 - smoothstep(0.0, 0.115, now))*smoothstep(-0.10, -0.02, now)*wet;
+  fizz(col, p, 11.0, 1.0, (0.10*uHeat + 0.50*near + 0.25*uBoost*uHeat)*inPool);
+  fizz(col, p + 0.5, 21.0, 2.0, (0.03*uHeat + 0.74*near + 0.25*uBoost*uHeat)*inPool);
+  fizz(col, p, 38.0, 4.0, 0.85*(1.0 - smoothstep(0.0, 0.055, now))*smoothstep(-0.06, -0.01, now)*inPool*wet);
   col = mix(col, col*vec3(0.42, 0.34, 0.50), 1.0 - castShadow(vW, vec3(0.0, 1.0, 0.0)));
-  col = mix(col, col*vec3(0.45, 0.32, 0.34), (1.0 - cut(0.012, now))*0.8);
+  col = mix(col, col*vec3(0.45, 0.32, 0.34), (1.0 - cut(0.012, now))*0.8*wet);
   // the wall's own shade, and firelight sneaking over the lip
   col = mix(col, col*0.55, cut(0.80 + 0.012*n1, r));
   o = vec4(col, 1.0); oG = vec4(0.0);
@@ -1283,7 +1286,7 @@ pub fn points_vs() -> String {
         r#"
 layout(location=0) in vec4 aA; layout(location=1) in vec4 aB;
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj;
-uniform float uTime; uniform float uScale; uniform float uMode; uniform float uBurst; uniform float uHide;
+uniform float uTime; uniform float uScale; uniform float uMode; uniform float uBurst; uniform float uHeat; uniform vec3 uOnS;
 out float vLife; out float vAlpha; out float vSpin;
 void main(){
   vec3 p; float life = 0.0; float size = 0.0; vAlpha = 1.0; vSpin = aB.z;
@@ -1299,7 +1302,7 @@ void main(){
     life = fract(uTime/aB.x + aA.w);
     float k = life/0.3;
     p = aA.xyz + vec3(aB.z*k, aB.y*4.0*k*(1.0 - k), aB.w*k);
-    size = (k < 1.0 ? 0.040 : 0.0)*(1.0 - uHide)*(1.0 - 0.6*k);
+    size = (k < 1.0 ? 0.040 : 0.0)*uHeat*(1.0 - 0.6*k);
   } else if (uMode < 2.5) {
     float age = uTime - uBurst;
     life = clamp(age/(0.7 + aB.x*1.5), 0.0, 1.0);
@@ -1311,12 +1314,14 @@ void main(){
     life = fract(uTime/aB.x + aA.w);
     float s = life < 0.4 ? sin(life/0.4*3.14159) : 0.0;
     p = aA.xyz;
-    size = s*aB.y*(1.0 - uHide);
+    vAlpha = uOnS[int(aB.z)];
+    size = s*aB.y*vAlpha;
   }
   vLife = life;
   vec4 mv = uView*uModel*vec4(p, 1.0);
   gl_PointSize = size*uScale/max(-mv.z, 0.1);
-  gl_Position = uProj*mv;
+  // Zero-size points can still rasterize a pixel on WebGL.
+  gl_Position = size > 0.0 ? uProj*mv : vec4(2.0, 2.0, 2.0, 1.0);
 }"#
     )
 }
@@ -1336,7 +1341,7 @@ void main(){
     float hi = 1.0 - smoothstep(0.10, 0.15, length(c - vec2(-0.14, -0.14)));
     vec3 col = mix(vec3(0.95, 0.60, 0.30), vec3(0.24, 0.06, 0.03), rim);
     col = mix(col, vec3(1.0, 0.97, 0.88), hi);
-    o = vec4(col, body);
+    o = vec4(col, body*vAlpha);
     oG = vec4(0.0);
   } else {
     float a;

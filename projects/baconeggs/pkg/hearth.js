@@ -207,6 +207,14 @@ export class App {
         wasm.app_force_drops(this.__wbg_ptr, n);
     }
     /**
+     * Drain the sound cues since the previous read, including taps between frames.
+     * @returns {number}
+     */
+    take_sounds() {
+        const ret = wasm.app_take_sounds(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Load the models for things that happen now and then. Until this is called, nothing does.
      * @param {Uint8Array} glb
      */
@@ -284,6 +292,14 @@ export class App {
      */
     resize(w, h, css_w, css_h) {
         wasm.app_resize(this.__wbg_ptr, w, h, css_w, css_h);
+    }
+    /**
+     * How much food is sizzling, from zero to one, as drawn in the last frame.
+     * @returns {number}
+     */
+    sizzle() {
+        const ret = wasm.app_sizzle(this.__wbg_ptr);
+        return ret;
     }
     /**
      * Who has been sent for and hasn't come yet, or -1.

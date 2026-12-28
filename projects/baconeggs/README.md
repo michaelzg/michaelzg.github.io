@@ -2,6 +2,12 @@
 
 A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel; the fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. Two faint icons in the corner bring either on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
+## Listening
+
+Use the speaker at the lower left to start or mute sound. The sliders beside it control music, the campfire and pan, and action sounds separately. For just fire and cooking, set Music and Action to zero. The browser remembers those levels where local storage is available. Each page load starts silent.
+
+Once enabled, the three background loops play on the Web Audio clock, so changing tabs can pause drawing and guest events while the music and fire continue. Muting fades the mix and suspends the audio context. Mobile browsers can also suspend playback when the device locks.
+
 ## Architecture
 
 ```
@@ -32,6 +38,8 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - *Face.* It is drawn at full size on a smooth form just inside the fire, so it never warps, and it turns to follow the camera.
   - *Arms.* They are rooted inside his body and share its heat field, so there is no seam. When he eats, the elbow swings out and the hand stops beside his mouth, clear of his face.
 - **Flicker.** `gust` sets how high the fire reaches and `flicker` how bright it burns. The wood, ground and iron are lit by the same flicker.
+- **Food.** On impact, each new egg white spreads for 550 ms. Its child yolk compensates for the parent scale and settles over 650 ms. Contact with the skillet controls each piece's foam, the grease beads on each rasher, and the intensity of the frying sound. Tall flips ease the camera up and back only if the arc needs room.
+- **Audio.** `sound.js` loads compressed audio from `audio/` on the first speaker press. The original instrumental, fire and sizzle have crossfaded loop points and different lengths. `moments.mp3` holds one-second effects in the bit order of `mod sound` in `lib.rs`, followed by alternate boot, egg, bite and paw sounds. Each frame drains `App.take_sounds()`, even when muted, and `App.sizzle()` reports the pan's contact level. The music, ambience and foley were generated with OpenAI Sound and edited for the scene. Bump the audio URL version in `sound.js` when replacing clips and its import version in `index.html` when changing the mixer.
 - **Events.** With no button pressed they come by themselves in random order, though never the same one three times running. The first comes 11 to 26 seconds in, and each later one 18 to 60 seconds after the last has finished. None starts while he is eating, just after a toss, or while someone is dragging, and none start unasked under `prefers-reduced-motion`.
   - *Buttons.* Each event has an icon in the bottom right corner of `index.html`, in the order `guest.rs` numbers them. Pressing one calls `App.send_for`, and that event starts at once, or next if another is on. The icon pulses while its event waits and glows while it plays. The buttons appear once `visitors.glb` has arrived; under `prefers-reduced-motion` they show straight away and the file loads on the first press.
   - *Timeline.* A `Visit` (hiker) or `Raid` (raccoon) works out every pose, hand, gaze and mood from the seconds since it began, so any moment can be drawn on its own.
@@ -78,4 +86,4 @@ python3 -m http.server 8000
 
 To preview it inside the blog, run `make serve` from the repo root and open http://localhost:4000/projects/baconeggs/.
 
-Jekyll skips `_source/` because of the leading underscore, so only `index.html`, `pkg/` and the `.glb` files are published. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `campfire.glb` and `visitors.glb` whenever you rebuild them.
+Jekyll skips `_source/` because of the leading underscore. The page needs `index.html`, `sound.js`, `audio/`, `pkg/` and the `.glb` files. On deploy, `.github/workflows/pages.yml` rebuilds `pkg/` from the Rust source before building the site. CI has no Blender, so commit `campfire.glb` and `visitors.glb` whenever you rebuild them.

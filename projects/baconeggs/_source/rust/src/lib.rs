@@ -179,10 +179,15 @@ struct Food {
     fall_off: Vec3,
     fall_ph: f32,
     land_t: f32,
-    cracked: bool,
 }
 
 impl Food {
+    /// In pan space, so a tilt of the skillet doesn't turn off one end.
+    fn contact(&self, t: f32, rise: f32) -> f32 {
+        if self.state != FState::Pan { return 0.0; }
+        smooth(0.0, 0.14, t - self.land_t) * (1.0 - smooth(0.002, 0.09, rise))
+    }
+
     /// A rasher put back by the spirit after launch wasn't in the pan for
     /// that toss. It mustn't join a flight halfway through.
     fn toss_progress(&self, now: f32, launched: f32) -> f32 {
@@ -211,7 +216,6 @@ impl Food {
             fall_off: Vec3::ZERO,
             fall_ph: 0.0,
             land_t: -99.0,
-            cracked: false,
         }
     }
 }
@@ -279,7 +283,17 @@ impl Arm {
 
 /// Camera limits: how far it tilts and zooms.
 const PHI: (f32, f32) = (0.40, 1.36);
-const ZOOM: (f32, f32) = (3.2, 9.0);
+const ZOOM: (f32, f32) = (3.2, 12.5);
+// Frame the front stones on wide screens and the side stones in portrait.
+const DEFAULT_RADIUS: f32 = 10.5;
+const DEFAULT_TARGET: Vec3 = Vec3::new(-0.06, 0.54, 0.0);
+const DEFAULT_PHI: f32 = 1.03;
+const CLOSE_UP_RADIUS: f32 = 5.8;
+
+fn camera_fov(aspect: f32) -> f32 {
+    let base = 32f32.to_radians();
+    if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) }
+}
 
 /// The dark past the firelight. Matches NIGHT in the shaders and the page behind the canvas.
 const NIGHT: u32 = 0x1a1831;
@@ -292,6 +306,46 @@ const PRINTS: [&str; 6] = ["uPrint[0]", "uPrint[1]", "uPrint[2]", "uPrint[3]", "
 
 /// Share of a toss spent winding up.
 const WINDUP: f32 = 0.12;
+/// The pan hits its perch a beat before the toss settles.
+const PAN_IMPACT: f32 = 0.85;
+
+/// Bit positions shared with the page's sound bank. Multiple occurrences of
+/// the same cue before the next read play as one sound.
+mod sound {
+    pub const LAUNCH: u32 = 1 << 0;
+    pub const CLUNK: u32 = 1 << 1;
+    pub const CATCH: u32 = 1 << 2;
+    pub const CRUNCH: u32 = 1 << 3;
+    pub const GULP: u32 = 1 << 4;
+    pub const EGG: u32 = 1 << 5;
+    pub const BACON: u32 = 1 << 6;
+    pub const STEP: u32 = 1 << 7;
+    pub const KICK: u32 = 1 << 8;
+    pub const KNOCK: u32 = 1 << 9;
+    pub const PATTER: u32 = 1 << 10;
+    pub const TUG: u32 = 1 << 11;
+    pub const WHOOSH: u32 = 1 << 12;
+    pub const LAND: u32 = 1 << 13;
+
+    pub fn pan(from: f32, to: f32, duration: f32) -> u32 {
+        let due = |at: f32| from < at * duration && at * duration <= to;
+        let mut cues = 0;
+        if due(super::WINDUP) { cues |= LAUNCH; }
+        if due(super::PAN_IMPACT) { cues |= CLUNK; }
+        cues
+    }
+}
+
+/// Leave room for the pan above the target, its back row and a rasher turned
+/// end-on. Split any shortfall between looking up and easing back so the
+/// spirit stays in view. A deliberate close-up still gets the same zoom.
+fn toss_framing(target: Vec3, radius: f32, fov: f32, progress: f32, lift: f32) -> (Vec3, f32) {
+    let room = radius.max(CLOSE_UP_RADIUS) * (0.5 * fov).sin();
+    let extra = (1.20 + lift - room).max(0.0);
+    // The earliest and latest pieces crest about a third of a toss apart.
+    let amount = extra * smooth(0.0, 0.32, progress) * (1.0 - smooth(0.67, 1.0, progress));
+    (target + Vec3::Y * (0.60 * amount), radius + 1.50 * amount)
+}
 
 const REACH_T: f32 = 0.5;
 const CARRY_T: f32 = 0.62;
@@ -316,6 +370,20 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 fn ease_out_back(u: f32) -> f32 {
     let (c1, c3) = (1.70158, 2.70158);
     1.0 + c3 * (u - 1.0).powi(3) + c1 * (u - 1.0).powi(2)
+}
+
+/// The white spreads immediately. The yolk holds its shape for a beat, then
+/// flattens and rebounds once. Divide out the parent white's scale so the
+/// dome keeps its own volume and its foot stays planted on the white.
+fn egg_landing(age: f32) -> (Vec3, Vec3) {
+    let spread = ease_out((age / 0.55).clamp(0.0, 1.0));
+    let radius = 0.40 + 0.60 * spread;
+    let white = Vec3::new(radius, 1.0 + 0.48 * (1.0 - spread), radius);
+    let settle = smooth(0.08, 0.31, age);
+    let bounce = smooth(0.08, 0.24, age) * (1.0 - smooth(0.24, 0.65, age));
+    let width = 0.69 + 0.31 * settle + 0.06 * bounce;
+    let yolk = Vec3::new(width, 1.0 + 0.18 * (1.0 - settle) - 0.15 * bounce, width);
+    (white, yolk / white)
 }
 
 struct Pointer {
@@ -418,6 +486,7 @@ pub struct App {
     /// Each egg on the pan floor: centre x, z and radius. And each yolk on its white.
     eggs: [Vec4; 3],
     yolks: [Vec3; 3],
+    yolk_nodes: [usize; 3],
     /// Yolks slosh on springs: offset and speed, pushed by the skillet.
     wob: [(Vec2, Vec2); 3],
     pan_v: Vec3,
@@ -460,6 +529,9 @@ pub struct App {
     mumble_phase: f32,
     saute_t: f32,
     burst_at: f32,
+    pending_sounds: u32,
+    landing_due: bool,
+    sizzle: f32,
     expr: Expr,
     expr_goal: Expr,
     mood: Mood,
@@ -806,6 +878,7 @@ impl App {
             bacon_phase: HashMap::new(),
             eggs: [Vec4::ZERO; 3],
             yolks: [Vec3::ZERO; 3],
+            yolk_nodes: [get("Egg1_Yolk")?, get("Egg2_Yolk")?, get("Egg3_Yolk")?],
             wob: [(Vec2::ZERO, Vec2::ZERO); 3],
             pan_v: Vec3::ZERO,
             logs: [Vec4::ZERO; 2],
@@ -816,10 +889,10 @@ impl App {
             hdr,
             samples,
             rt: None,
-            target: Vec3::new(-0.06, 0.54, 0.0),
-            radius: 5.8,
+            target: DEFAULT_TARGET,
+            radius: DEFAULT_RADIUS,
             theta: 0.0,
-            phi: 1.03,
+            phi: DEFAULT_PHI,
             d_theta: 0.0,
             d_phi: 0.0,
             fov: 32f32.to_radians(),
@@ -844,6 +917,9 @@ impl App {
             mumble_phase: 0.0,
             saute_t: -99.0,
             burst_at: -99.0,
+            pending_sounds: 0,
+            landing_due: false,
+            sizzle: 1.0,
             expr: Expr::REST,
             expr_goal: Expr::REST,
             mood: Mood::Content,
@@ -930,8 +1006,7 @@ impl App {
         self.size = size;
         self.seen = None;
         let aspect = size.w as f32 / size.h as f32;
-        let base = 32f32.to_radians();
-        self.fov = if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) };
+        self.fov = camera_fov(aspect);
         if let Some(rt) = self.rt.take() {
             free_targets(&self.gl, &rt);
         }
@@ -1068,6 +1143,16 @@ impl App {
         self.sent_for.map_or(-1, |k| k as i32)
     }
 
+    /// Drain the sound cues since the previous read, including taps between frames.
+    pub fn take_sounds(&mut self) -> u32 {
+        std::mem::take(&mut self.pending_sounds)
+    }
+
+    /// How much food is sizzling, from zero to one, as drawn in the last frame.
+    pub fn sizzle(&self) -> f32 {
+        self.sizzle
+    }
+
     /// Start the dice somewhere new, so no two evenings go the same way.
     pub fn seed(&mut self, n: u32) {
         self.rng = Rng(n | 1);
@@ -1173,9 +1258,12 @@ impl App {
             return; // one thing at a time
         }
         if let Some(Guest::Thief(v)) = &mut self.visit {
-            v.startle();
+            if v.startle() {
+                self.pending_sounds |= sound::WHOOSH;
+            }
         }
         self.saute_t = t;
+        self.landing_due = true;
         self.burst_at = self.time;
         let across = self.face.r;
         let xs = self.food.each_ref().map(|f| self.nodes[f.node].world.w_axis.truncate().dot(across));
@@ -1349,6 +1437,7 @@ impl App {
                     if u >= 1.0 {
                         if let Some(k) = item {
                             self.food[k].state = FState::Eaten;
+                            self.pending_sounds |= sound::CRUNCH;
                         }
                         self.last_eat = t;
                         arm.item = None;
@@ -1490,12 +1579,12 @@ impl App {
                 let j = tops[(rng.next() * tops.len() as f32) as usize % tops.len()];
                 let pp = to_pan.transform_point3(Vec3::from(prim.pos[j])) + Vec3::Y * 0.01;
                 beads_a.extend_from_slice(&[pp.x, pp.y, pp.z, rng.next()]);
-                beads_b.extend_from_slice(&[rng.range(0.5, 1.3), rng.range(0.022, 0.04), 0.0, 0.0]);
+                beads_b.extend_from_slice(&[rng.range(0.5, 1.3), rng.range(0.022, 0.04), k as f32, 0.0]);
             }
         }
         self.beads = Some(points_mesh(&self.gl, &beads_a, &beads_b));
         for k in 0..3 {
-            let (e, y) = (self.food[3 + k].node, get(&format!("Egg{}_Yolk", k + 1))?);
+            let (e, y) = (self.food[3 + k].node, self.yolk_nodes[k]);
             let reach = |i: usize| self.nodes[i].mesh.map_or(0.3, |m| self.meshes[m][0].half.x.min(self.meshes[m][0].half.z));
             let c = oil_inv.transform_point3(self.nodes[e].world.w_axis.truncate());
             self.eggs[k] = Vec4::new(c.x, c.z, reach(e) * 0.97, 0.0);
@@ -1543,8 +1632,7 @@ impl App {
         Ok(())
     }
 
-    /// The lens steps back while something is going on, so there's room to see it.
-    fn framing(&self) -> (Vec3, f32) {
+    fn visit_framing(&self) -> (Vec3, f32) {
         let Some(v) = &self.visit else { return (self.target, self.radius) };
         let k = v.wide();
         let tall = 1.0 - smooth(0.75, 1.25, self.size.w as f32 / self.size.h as f32);
@@ -1552,6 +1640,19 @@ impl App {
         // toward the stone, whichever side of him that is from here
         let side = right.dot(Vec3::X * v.side());
         (self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k, self.radius * (1.0 + k * (0.17 + 0.27 * tall)))
+    }
+
+    fn framing(&self) -> (Vec3, f32) {
+        let (target, radius) = self.visit_framing();
+        if !self.tossing {
+            return (target, radius);
+        }
+        // Catch arcs are lower. Only frame the rashers launched back into the pan.
+        let peak = self.food.iter()
+            .filter(|f| !f.is_egg && !f.drop && f.state == FState::Pan && f.land_t <= self.saute_t)
+            .map(|f| f.height)
+            .fold(0.0, f32::max);
+        toss_framing(target, radius, self.fov, (self.clock - self.saute_t) / self.toss_dur, self.toss_lift + peak)
     }
 
     /// Coast the camera to rest.
@@ -1567,6 +1668,7 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        let previous_toss_time = self.clock - self.saute_t;
         self.clock += dt;
         self.time += if self.reduced { dt * 0.35 } else { dt };
         let (t, tt) = (self.clock, self.time);
@@ -1781,6 +1883,7 @@ impl App {
         self.last_jaw = jaw;
         if gulp > 0.0 && !self.gulp_fired {
             self.gulp_fired = true;
+            self.pending_sounds |= sound::GULP;
             let top = self.nodes[self.i_body].world.transform_point3(Vec3::ZERO) + self.face.f * 0.7 + Vec3::Y * 0.30;
             self.fx.sparks(top, 18, 1.6);
         }
@@ -1791,9 +1894,10 @@ impl App {
         self.flicker = 1.0 + 0.55 * (self.gust - 1.0) + 0.055 * wander(14.9, 4.1) + 0.035 * wander(31.0, 9.7) + 0.5 * self.flare;
 
         // ---- sauté toss (every flip rolls its own strength, timing and item flights)
+        self.pending_sounds |= sound::pan(previous_toss_time, tf, self.toss_dur);
         let su = tf / self.toss_dur;
         self.tossing = (0.0..1.0).contains(&su);
-        let hit = tf - self.toss_dur * 0.85;
+        let hit = tf - self.toss_dur * PAN_IMPACT;
         self.bang = if (0.0..1.3).contains(&hit) { (1.0 - hit / 1.3).powi(2) } else { 0.0 };
         self.boost = if (0.8..2.6).contains(&su) { 1.0 - (su - 0.8) / 1.8 } else { 0.0 };
         let pan = self.i_pan;
@@ -1900,14 +2004,13 @@ impl App {
                         let food = &mut self.food[k];
                         food.state = FState::Pan;
                         food.land_t = t;
-                        food.cracked = food.is_egg;
-                        if food.is_egg && k >= 3 {
-                            self.wob[k - 3].1 += Vec2::new(0.9, -0.6);
-                        }
                         if food.is_egg {
+                            self.pending_sounds |= sound::EGG;
+                            self.wob[k - 3].1 += Vec2::new(0.9, -0.6);
                             self.fx.shell_bits(at);
                             self.fx.splash(at, 10);
                         } else {
+                            self.pending_sounds |= sound::BACON;
                             self.fx.splash(at, 14);
                         }
                     }
@@ -1923,6 +2026,7 @@ impl App {
                         if v >= 1.0 {
                             let food = &mut self.food[k];
                             food.state = FState::Held;
+                            self.pending_sounds |= sound::CATCH;
                             food.hold_rot = wr;
                             food.drop = false;
                         }
@@ -1940,16 +2044,16 @@ impl App {
                             let mut sc = bs;
                             let land = if kk >= 1.0 { (kk - 1.0) * f.dur / 0.18 } else { 2.0 };
                             if land < 1.0 {
+                                // The first piece back in the pan accents the whole toss.
+                                if self.landing_due {
+                                    self.pending_sounds |= sound::LAND;
+                                    self.landing_due = false;
+                                }
                                 let q = (PI * land).sin();
                                 sc = bs * Vec3::new(1.0 + 0.07 * q, 1.0 - 0.14 * q, 1.0 + 0.07 * q);
                             }
                             let lt = t - f.land_t;
-                            if f.is_egg && f.cracked && lt < 0.55 {
-                                // cracked open: the egg spreads out into the pan
-                                let u = lt / 0.55;
-                                let e = ease_out_back(u);
-                                sc = bs * Vec3::new(0.25 + 0.75 * e, 1.8 - 0.8 * ease_out(u), 0.25 + 0.75 * e);
-                            } else if !f.is_egg && lt < 0.3 {
+                            if !f.is_egg && lt < 0.3 {
                                 let q = (PI * lt / 0.3).sin();
                                 sc = bs * Vec3::new(1.0 + 0.1 * q, 1.0 - 0.25 * q, 1.0 + 0.1 * q);
                             }
@@ -1961,6 +2065,17 @@ impl App {
                             n.s = sc;
                         }
                     }
+                }
+            }
+            // Include the frame that changed Falling to Pan.
+            if f.is_egg {
+                let age = t - self.food[k].land_t;
+                let yolk = self.yolk_nodes[k - 3];
+                self.nodes[yolk].s = self.nodes[yolk].bs;
+                if self.food[k].state == FState::Pan && age < 0.65 {
+                    let (spread, settle) = egg_landing(age);
+                    self.nodes[ni].s = bs * spread;
+                    self.nodes[yolk].s *= settle;
                 }
             }
             if let Some((p, r, sc)) = world {
@@ -1996,7 +2111,6 @@ impl App {
                 let (a, l) = (rng.range(0.0, TAU), rng.range(0.1, 0.35));
                 f.fall_off = Vec3::new(a.cos() * l, 0.0, a.sin() * l);
                 f.fall_ph = rng.range(0.0, TAU);
-                f.cracked = false;
                 f.drop = false;
             }
             self.set_mood(Mood::Surprised);
@@ -2113,6 +2227,7 @@ impl App {
                     self.quake = (t, weight.min(1.3));
                     self.pop.1 -= 0.9 * weight;
                     if at.length() < 6.0 {
+                        self.pending_sounds |= sound::STEP;
                         if self.prints.len() == PRINTS.len() {
                             self.prints.remove(0);
                         }
@@ -2130,22 +2245,31 @@ impl App {
                     self.fx.grit(at, -along * 1.5, 5, 0.6);
                 }
                 Cue::Kick { at, along } => {
+                    self.pending_sounds |= sound::KICK;
                     self.dust.fling(at, along * 1.3, 13, 1.25);
                     self.fx.grit(at + Vec3::Y * 0.1, along * 2.4, 26, 1.2);
                     self.quake = (t, 0.6);
                 }
                 Cue::Knock { at, weight } => {
+                    self.pending_sounds |= sound::KNOCK;
                     self.dust.stamp(at - Vec3::X * 0.12, at + Vec3::X * 0.12, 0.42 * weight);
                     self.fx.grit(at, Vec3::ZERO, (9.0 * weight) as usize, 0.7);
                     self.quake = (t, 0.35 * weight);
                 }
                 Cue::Patter { at, along, weight } => {
+                    self.pending_sounds |= sound::PATTER;
                     self.dust.fling(at, -along * 0.7, (6.0 * weight).ceil() as usize, 0.75 * weight);
                     self.fx.grit(at, -along * 1.2, (8.0 * weight) as usize, 0.6 * weight);
                 }
                 Cue::Splash { at, n } => self.fx.splash(at, n),
-                Cue::Jolt { weight } => self.quake = (t, weight),
-                Cue::Scorch { from, to } => {
+                Cue::Jolt { weight } => {
+                    self.pending_sounds |= sound::TUG;
+                    self.quake = (t, weight);
+                }
+                Cue::Scorch { from, to, ignited } => {
+                    if ignited {
+                        self.pending_sounds |= sound::WHOOSH;
+                    }
                     self.fx.sparks(from.lerp(to, self.rng.next()), 2, 0.9);
                     self.fx.sparks(to, 3, 1.2);
                 }
@@ -2159,9 +2283,11 @@ impl App {
                 if let Some(f) = self.food.iter_mut().find(|f| f.node == v.node) {
                     if held && f.state == FState::Pan {
                         f.state = FState::Taken;
+                        self.pending_sounds |= sound::TUG;
                     } else if !held && f.state == FState::Taken {
                         f.state = FState::Pan;
                         f.land_t = t;
+                        self.pending_sounds |= sound::BACON;
                     }
                 }
             }
@@ -2206,13 +2332,13 @@ impl App {
         if n.smear != Vec3::ZERO { n.smear } else { n.parent.map_or(Vec3::ZERO, |p| self.nodes[p].smear) }
     }
 
-    fn camera(&self) -> (Mat4, Mat4, Vec3) {
+    fn camera(&self) -> (Mat4, Mat4, Vec3, Vec3) {
         let (target, radius) = self.framing();
         let eye = target
             + radius * Vec3::new(self.phi.sin() * self.theta.sin(), self.phi.cos(), self.phi.sin() * self.theta.cos());
         let view = Mat4::look_at_rh(eye, target, Vec3::Y);
         let proj = Mat4::perspective_rh_gl(self.fov, self.size.w as f32 / self.size.h as f32, NEAR_FAR.x, NEAR_FAR.y);
-        (view, proj, eye)
+        (view, proj, eye, target)
     }
 
     fn lights(&self, u: &gfx::U, cam: Vec3, vp: &Mat4, walk: Option<&Mat4>) {
@@ -2291,13 +2417,23 @@ impl App {
         if self.gl.is_context_lost() { return; }
         let Some(rt) = &self.rt else { return };
         let gl = &self.gl;
-        let (view, proj, cam) = self.camera();
+        let (view, proj, cam, target) = self.camera();
         let vp = proj * view;
         let right = Vec3::new(view.x_axis.x, view.y_axis.x, view.z_axis.x);
         let (w, h) = (self.size.w, self.size.h);
         let res = Vec2::new(w as f32, h as f32);
         let dpr = w as f32 / self.css_w;
         let tt = self.time;
+
+        // Use the same six contacts for the sizzle, oil, bacon beads and hot-fat sparks.
+        let [b0, b1, b2, e0, e1, e2] = self.food.each_ref().map(|f| {
+            let n = &self.nodes[f.node];
+            f.contact(self.clock, n.t.y - n.bt.y)
+        });
+        let bacon = Vec3::new(b0, b1, b2);
+        let eggs = Vec3::new(e0, e1, e2);
+        let heat = (bacon + eggs).element_sum() / 6.0;
+        self.sizzle = heat;
 
         // ---- the key light's shadow map
         self.light.cast(gl, |u| {
@@ -2376,20 +2512,24 @@ impl App {
                         u.v3("uPan", self.nodes[self.i_pan].world.w_axis.truncate());
                     }
                     Kind::Oil => {
-                        let on = |k: usize| {
-                            let f = &self.food[k];
-                            let rise = self.nodes[f.node].world.w_axis.y - model.w_axis.y;
-                            if f.state == FState::Pan || f.state == FState::Falling { 1.0 - smooth(0.10, 0.26, rise) } else { 0.0 }
+                        let egg = |k: usize| {
+                            let mut rim = self.eggs[k];
+                            let n = &self.nodes[self.food[k + 3].node];
+                            rim.w = rim.z * (n.s.x / n.bs.x - 1.0);
+                            rim
                         };
-                        u.v3("uOnS", Vec3::new(on(0), on(1), on(2))).v3("uOnE", Vec3::new(on(3), on(4), on(5)));
+                        u.v3("uOnS", bacon).v3("uOnE", eggs).f("uHeat", heat);
                         u.v4("uS0", self.strips[0]).v4("uS1", self.strips[1]).v4("uS2", self.strips[2]).v3("uHL", self.strip_hl).v3("uHW", self.strip_hw)
-                            .v4("uE0", self.eggs[0]).v4("uE1", self.eggs[1]).v4("uE2", self.eggs[2]).f("uBoost", self.boost);
+                            .v4("uE0", egg(0)).v4("uE1", egg(1)).v4("uE2", egg(2)).f("uBoost", self.boost);
                     }
                     Kind::Bacon(seed) => {
                         u.f("uSeed", seed).v2("uHalf", Vec2::new(prim.half.x, prim.half.z));
                     }
                     Kind::Egg(k) => {
-                        u.f("uSeed", k as f32 * 3.7 + 1.0).v3("uYolk", self.yolks[k]);
+                        let y = &self.nodes[self.yolk_nodes[k]];
+                        let mut foot = self.yolks[k];
+                        foot.z *= y.s.x / y.bs.x;
+                        u.f("uSeed", k as f32 * 3.7 + 1.0).v3("uYolk", foot);
                     }
                     Kind::Yolk => {
                         u.v2("uWob2", Vec2::new(wob.x, -wob.y) * 1.5);
@@ -2517,7 +2657,7 @@ impl App {
         {
             let body = &self.nodes[self.i_body];
             let squash = body.s / body.bs;
-            let fwd = (self.framing().0 - cam).normalize();
+            let fwd = (target - cam).normalize();
             gl.disable(GL::DEPTH_TEST);
             gl.depth_mask(false);
             gl.cull_face(GL::FRONT);
@@ -2549,7 +2689,7 @@ impl App {
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.fire.fb));
             gl.viewport(0, 0, rt.fire.w, rt.fire.h);
             // mixed into the last frame's fire, as a shutter would, unless the camera has moved since
-            let seen = (cam, self.framing().0);
+            let seen = (cam, target);
             // a slow drift moves the picture by less than a pixel or two a frame, and may carry the mix along
             let moved = match self.seen {
                 Some((c, t)) => c.distance(cam) + t.distance(seen.1),
@@ -2646,9 +2786,8 @@ impl App {
         gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
         let scale = h as f32 / (2.0 * (self.fov * 0.5).tan());
         let pan_w = self.nodes[self.i_pan].world;
-        let hide = if self.tossing { 1.0 } else { 0.0 };
         let u = self.p.points.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at);
+        u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHeat", heat).v3("uOnS", bacon).f("uBurst", self.burst_at);
         u.m4("uModel", &pan_w).f("uMode", 3.0);
         if let Some(m) = &self.beads { m.draw(gl, GL::POINTS); }
 

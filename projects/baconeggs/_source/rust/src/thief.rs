@@ -136,12 +136,14 @@ impl Raid {
         self.t > END
     }
 
-    /// The pan jumped. If it hasn't got the bacon yet, it bolts.
-    pub fn startle(&mut self) {
+    /// Return true only on the tap that sends the raccoon running.
+    pub fn startle(&mut self) -> bool {
         if self.scared.is_none() && (CREEP..GRAB).contains(&self.t) {
             self.scared = Some(Box::new(self.figure()));
             self.t = BOLT;
+            return true;
         }
+        false
     }
 
     // ---------------------------------------------------------------- the rasher
@@ -525,7 +527,7 @@ impl Raid {
         }
         if (FLARE..YELP + 0.04).contains(&to) {
             let k = ((to - FLARE) / (YELP - FLARE)).min(1.0);
-            out.push(Cue::Scorch { from: b, to: b.lerp(a, k) });
+            out.push(Cue::Scorch { from: b, to: b.lerp(a, k), ignited: due(FLARE) });
         }
         out
     }

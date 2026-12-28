@@ -32,15 +32,33 @@
     opacity: 0; visibility: hidden; transition: opacity 1.6s ease, visibility 0s 1.6s;
   }
   #events.ready { opacity: 1; visibility: visible; transition-delay: 0s; }
-  #events button {
+  #events button, #sound button {
     width: 48px; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
     color: #f4e3c3; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
     opacity: .42; transition: opacity .35s ease, color .6s ease;
   }
-  #events svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
-  #events button:focus-visible { opacity: 1; outline: 2px solid #ffc27a; outline-offset: -3px; }
-  #events button:active svg { transform: scale(.92); }
-  @media (hover: hover) { #events button:hover { opacity: 1; } }
+  button svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
+  button:focus-visible { opacity: 1 !important; outline: 2px solid #ffc27a; outline-offset: -3px; }
+  button:active svg { transform: scale(.92); }
+  @media (hover: hover) { #events button:hover, #sound button:hover { opacity: 1; } }
+  #sound {
+    position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)); color: #f4e3c3;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  #sound button { padding: 10px; }
+  #sound [aria-pressed="true"], #sound [aria-expanded="true"] { opacity: .9; color: #ffb35c; }
+  #listen[aria-pressed="false"] .waves, #listen[aria-pressed="true"] .cross { display: none; }
+  #mix, #notice:not(:empty) {
+    position: absolute; bottom: 56px; left: 0; padding: 10px 16px;
+    background: rgb(26 20 36 / .94); border: 1px solid #ffc27a45; border-radius: 16px;
+    box-shadow: 0 4px 18px #0e0a1c55; width: min(220px, 75vw);
+  }
+  #mix label { display: grid; grid-template-columns: 5em 1fr; align-items: center; gap: 6px; }
+  #mix input { margin: 0; width: 100%; height: 42px; accent-color: #ffb35c; cursor: pointer; }
+  #mix:not([hidden]) + #notice { bottom: 210px; }
+  #notice { pointer-events: none; }
+  @media (prefers-reduced-motion: reduce) { #sound button { transition: none; } }
   #events [data-state="here"] { opacity: .95; color: #ffb35c; cursor: default; }
   #events [data-state="coming"] { opacity: .95; animation: coming 1.5s ease-in-out infinite; }
   @keyframes coming { 50% { opacity: .4; } }
@@ -95,9 +113,30 @@
   </button>
 </div>
 
+<div id="sound" role="group" aria-label="Sound" hidden>
+  <button type="button" id="listen" aria-label="Sound" aria-pressed="false" title="Turn sound on">
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 12h5l7-6v20l-7-6H3z" fill="currentColor"/>
+      <path class="waves" d="M20 11q5 5 0 10M24 7q9 9 0 18"/>
+      <path class="cross" d="M21 13l7 7m0-7-7 7"/>
+    </svg>
+  </button>
+  <button type="button" id="settings" aria-label="Sound settings" aria-controls="mix" aria-expanded="false" title="Sound settings" hidden>
+    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M4 10h4m6 0h14M4 22h14m6 0h4"/><circle cx="11" cy="10" r="3"/><circle cx="21" cy="22" r="3"/>
+    </svg>
+  </button>
+  <div id="mix" hidden>
+    <label>Music <input type="range" id="music" value="52"></label>
+    <label>Campfire <input type="range" id="camp" value="46"></label>
+    <label>Action <input type="range" id="action" value="50"></label>
+  </div>
+  <span role="status" id="notice"></span>
+</div>
+
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=5';
+import init, { App } from './pkg/hearth.js?v=6';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -148,12 +187,14 @@ canvas.addEventListener('wheel', (e) => { e.preventDefault(); app.wheel(e.deltaY
 
 let last = performance.now();
 let frameHandle = 0;
+let soundFrame;
 function loop(now) {
   frameHandle = 0;
   if (document.hidden) return;
   frameHandle = requestAnimationFrame(loop);
   if (now - last < 11) return;   // fire needs no more than 60 or so frames a second, even on faster screens
   app.frame(Math.min(0.05, (now - last) / 1000));
+  soundFrame?.(app.take_sounds(), app.sizzle());
   last = now;
   showEvents();
 }
@@ -200,6 +241,12 @@ buttons.forEach((button, i) => button.addEventListener('click', () => {
   loadVisitors();
 }));
 if (reduced) events.classList.add('ready'); else loadVisitors();
+
+// The optional mixer and its audio files never block the first frame.
+if (window.AudioContext) {
+  import('./sound.js?v=1').then(({ setupSound }) => { soundFrame = setupSound(); })
+    .catch(error => console.warn('Sound unavailable.', error));
+}
 </script>
 </body>
 </html>

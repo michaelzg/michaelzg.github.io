@@ -27,7 +27,7 @@ pub enum Cue {
     /// The skillet was jogged.
     Jolt { weight: f32 },
     /// Fire ran along something, from one end to the other.
-    Scorch { from: Vec3, to: Vec3 },
+    Scorch { from: Vec3, to: Vec3, ignited: bool },
 }
 
 /// The hand that puts things right: where it is, how far the arm is out, how closed the fingers are, and what the
