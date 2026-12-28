@@ -219,7 +219,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=12';
+import init, { App } from './pkg/hearth.js?v=13';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -229,7 +229,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=12') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=13') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);

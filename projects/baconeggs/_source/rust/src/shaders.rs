@@ -42,7 +42,7 @@ vec3 hash3(vec2 p){
 /// 4 something long, modelled straight along z, bent along the curve in uLimb (how fat);
 /// 5 a hand whose fingers curl (0 open, 1 shut);
 /// 6 fur that stands on end (how far).
-/// 7 camper's fingers (release, handedness), 8 a split (collapse, age, seed).
+/// 7 camper's fingers (release, handedness), 8 a fractured log (seconds, ash).
 /// 9 toast hand (board or utensil, lifted crust, thumb on crust).
 /// 0 is rigid.
 const DEFORM: &str = r#"
@@ -51,6 +51,7 @@ layout(location=3) in vec3 aOpen; layout(location=4) in vec3 aOpenN;
 layout(location=5) in vec3 aRelease; layout(location=6) in vec3 aReleaseN;
 layout(location=7) in vec3 aGuide; layout(location=8) in vec3 aGuideN;
 layout(location=9) in vec3 aTouch; layout(location=10) in vec3 aTouchN;
+uniform mat4 uShard[48]; // charcoal::COUNT, only indexed by the broken log mesh
 uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
 uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
@@ -62,12 +63,17 @@ void deform(inout vec3 p, inout vec3 n){
     p += aOpen*board + aGuide*guide + aRelease*uDeform.z + aTouch*uDeform.w;
     n = normalize(n + aOpenN*board + aGuideN*guide + aReleaseN*uDeform.z + aTouchN*uDeform.w);
   } else if (uDeform.x > 7.5) {
-    // Uneven sections yield in succession from the heart out to the ends.
-    float edge = abs(p.x)*0.25 + 0.075*sin(p.x*13.0 + p.z*7.0) + 0.045*sin(p.x*37.0);
-    float down = smoothstep(0.0, 0.40, uDeform.y*1.23 - edge - 0.13);
-    float worn = uDeform.z*(0.6 + 0.25*cos(p.x*5.0) + 0.15*sin(p.x*13.0 + uDeform.w));
-    p.y -= down*1.68 + worn*0.18;
-    p.z *= 1.0 - 0.27*worn;
+    mat4 piece = uShard[int(aOpen.x)];
+    p = (piece * vec4(p, 1.)).xyz;
+    // Char burns away much later, from the outside in around each
+    // resting point. Hidden batches can then be safely reused.
+    if (uDeform.z > 0.12) {
+      vec3 foot = (piece * vec4(aOpenN,1.)).xyz;
+      foot.y = uDeform.w;
+      float shift = 0.23 * fract(aOpen.x * 0.618);
+      p = mix(p, foot, smoothstep(0.12 + shift, 0.76 + shift, uDeform.z));
+    }
+    n = mat3(piece)*n;
   } else if (uDeform.x > 6.5) {
     float opening = uDeform.y*2.0;
     float release = 1.0 - abs(opening - 1.0), spread = max(0.0, opening - 1.0);
@@ -529,7 +535,8 @@ pub fn wood_fs() -> String {
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
 uniform vec2 uWeather; // retained water, haze
-uniform vec4 uFuel; // ignition (-1 for original wood), age, collapse, seed
+uniform vec4 uDeform;
+uniform vec4 uFuel; // ignition (-1 for original wood), age, unused, seed
 uniform float uWood; uniform float uBurn; uniform float uSeed; uniform mat4 uHome; uniform float uReach;   // how far firelight carries to it
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // distance to the nearest crack between irregular plates, and the plate's hash
@@ -543,6 +550,10 @@ vec2 plates(vec2 p){
   return vec2(d2 - d1, h);
 }
 void main(){
+  bool fractured = uWood > 4.5;
+  float wood = fractured ? floor(vUv.x + 0.5) : uWood;
+  float t = fractured ? uDeform.y : 0.;
+  float ash = fractured ? uDeform.z : 0.;
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW), L = uFirePos - vW; float fd = length(L); L /= fd;
   float s = uSeed*3.7 + uFuel.w*3.2;
@@ -551,14 +562,14 @@ void main(){
   vec3 hW = (uHome*vec4(vL, 1.0)).xyz;                      // where this bit was built, so a stone keeps its markings when it moves
   float n3 = snoise(hW*17.0);
   vec3 base, ink = rgb(0x1d0d14); float line = 0.0, bump = 0.0;
-  if (uWood < 0.5) {
+  if (wood < 0.5) {
     vec2 q = vec2(vL.x*3.1 + 0.35*n1, a*4.6 + 0.25*n2);
     vec2 pl = plates(q);
     base = mix(rgb(0x5b382c), rgb(0x7d4e36), pl.y);
     base = mix(base, base*0.72, cut(0.30, snoise(vec3(vL.x*2.2, a*17.0, s))));
     line = 1.0 - cut(0.075 + 0.05*n1, pl.x);
     bump = 0.5*cut(0.22, pl.x) - 0.25;
-  } else if (uWood < 1.5) {
+  } else if (wood < 1.5) {
     // rings laid open: they run in long flames down the grain
     float g = (r + 0.020*n1 + 0.004*n2)*30.0 + vL.z*4.0;
     float ring = abs(fract(g) - 0.5)*2.0;
@@ -585,7 +596,7 @@ void main(){
       line = max(line*0.5, hair(split, 0.1, 0.08*fleck)*fleck);
       base += vec3(0.24, 0.20, 0.16)*hair(split, 0.22, 0.06*fleck)*fleck;
     }
-  } else if (uWood < 2.5) {
+  } else if (wood < 2.5) {
     float g = (r + 0.013*n1)*36.0;
     float ring = abs(fract(g) - 0.5)*2.0;
     base = mix(rgb(0xe2a86c), rgb(0xc98650), smoothstep(0.20, 0.06, r));
@@ -593,7 +604,7 @@ void main(){
     float rad = snoise(vec3(a*5.0, r*1.2, s));
     line = max(hair(ring, 0.95, 0.06)*0.6, hair(rad, 0.0, 0.012 + 0.030*smoothstep(0.10, 0.36, r))*cut(0.1, n1 + 0.3));
     base = mix(base, rgb(0x553326), cut(0.352 + 0.010*n1, r));
-  } else if (uWood < 3.5) {
+  } else if (wood < 3.5) {
     base = rgb(0x2a1c26);
   } else {
     base = mix(rgb(0x6c6480), rgb(0x8b8098), cut(0.1, snoise(hW*3.1 + s)));
@@ -608,33 +619,41 @@ void main(){
   float reach = clamp(1.0 - fd/uReach, 0.0, 1.0);
   float g = reach*(0.35 + 0.75*clamp(dot(n, L) + 0.25, 0.0, 1.0))*uFire + 0.045*n1 + bump*0.10;
   g += 0.95*handLight(vW)*(0.30 + 0.70*clamp(dot(n, normalize(uHand.xyz - vW)) + 0.25, 0.0, 1.0));
-  if (uWood > 3.5) g += woodLight(vW)*0.29;
+  if (wood > 3.5) g += woodLight(vW)*0.29;
   if (uFuel.x >= 0.0) g += (0.095 + 0.12*max(n.y, 0.0))*(1.0 - 0.7*uFuel.x);
   col = mix(col, base*vec3(0.50, 0.20, 0.17), cut(0.16, g));
   col = mix(col, base*vec3(1.02, 0.46, 0.22), cut(0.31, g));
   col = mix(col, base*vec3(1.42, 0.82, 0.40), cut(0.50, g));
-  col = mix(col, base*vec3(1.70, 1.22, 0.66), cut(0.70, g)*step(0.5, uWood));
+  col = mix(col, base*vec3(1.70, 1.22, 0.66), cut(0.70, g)*step(0.5, wood));
   col = mix(col, ink*mix(0.6, 1.0, cut(0.31, g)), line);
 
   // char
   vec3 em = vec3(0.0);
-  if (uWood < 3.5) {
+  if (wood < 3.5) {
     float seat = length((vW - vec3(0.0, -0.30, 0.10))/vec3(1.30, 0.62, 0.86));
-    float burnt = uWood > 2.5 ? 1.0 : mix(1.02, 1.42, uBurn) - seat + 0.16*n1 + 0.06*n2;
+    float burnt = wood > 2.5 ? 1.0 : mix(1.02, 1.42, uBurn) - seat + 0.16*n1 + 0.06*n2;
     if (uFuel.x >= 0.0) {
       float front = 0.75*abs(vL.x) + 1.12*vL.z + 0.18*n1 + 0.09*n2;
       burnt = -1.3 + 1.81*uFuel.x + 1.41*uFuel.y - front;
       col *= mix(vec3(1.0), vec3(0.53, 0.39, 0.34), smoothstep(-0.95, 0.32, burnt));
     }
-    burnt += 2.5*uFuel.z;
+    // Scorch around the broken cross-grain seams first. The inside
+    // opens onto hot material while the outer rind turns powder grey.
+    float seam = 1.0 - smoothstep(0.015, 0.43, vUv.y);
+    float exposed = step(2.5,wood);
+    float until = 10.0*fract(vUv.x) - t;
+    float heat = smoothstep(0.,0.86,t);
+    float charFront = heat*(1.0-smoothstep(-0.11,1.49,until - 0.27*n1 - 0.12*n2));
+    if (fractured) burnt += 1.97*charFront + 0.36*heat*seam;
     float ch = uFuel.x < 0.0 ? cut(0.0, burnt) : smoothstep(-0.035, 0.075, burnt);
-    vec2 pl = plates(uWood > 2.5 ? vL.xz*15.0 + vL.y*9.0 : vec2(vW.x*8.0 + 0.4*n2, (vW.z + vW.y)*9.0));
+    vec2 pl = plates(wood > 2.5 ? vL.xz*15.0 + vL.y*9.0 : vec2(vW.x*8.0 + 0.4*n2, (vW.z + vW.y)*9.0));
     vec3 coal = mix(rgb(0x140d16), rgb(0x2b1d29), pl.y);
     coal = mix(coal, rgb(0x5a2420), cut(0.40, g)*cut(0.16, pl.x));
     coal = mix(coal, rgb(0x8d8494), cut(0.80, pl.y + 0.35*n3)*cut(0.55, n.y)*0.45);       // ash on top
     float pulse = 0.60 + 0.40*sin(uTime*1.5 + vW.x*3.0 + pl.y*5.0);
-    float hot = (uWood > 2.5 ? 0.85 : smoothstep(0.04, 0.34, burnt))*pulse*uFire;
+    float hot = (wood > 2.5 ? 0.85 : smoothstep(0.04, 0.34, burnt))*pulse*uFire;
     if (uFuel.x >= 0.0) hot *= 0.73 + 0.42*uFuel.y;
+    if (fractured) hot *= 1. - 0.83*heat;
     float crack = 1.0 - pl.x;
     coal = mix(coal, rgb(0x9b1d0c), cut(1.0 - 0.21*hot, crack));
     coal = mix(coal, rgb(0xff5a14), cut(1.0 - 0.13*hot, crack));
@@ -643,8 +662,37 @@ void main(){
     col = mix(col, coal, ch);
     col = mix(col, rgb(0x2a1010), hair(burnt, 0.0, 0.020)*0.8);
     col = mix(col, col*vec3(0.62, 0.42, 0.36), (1.0 - ch)*cut(-0.10 + 0.03*n2, burnt));
+    if (fractured || (uFuel.y > 0. && wood < 2.5)) {
+      // Streaks of ash sit on top. Light is strongest at the insides of
+      // fractures and beneath their lips, with fewer hot lines on top.
+      float fibre = snoise(vec3(vL.x*5.7, vL.y*22., vL.z*36.) + s);
+      vec2 flake = plates(vec2(vL.x*4.4 + 0.24*n1, (vL.z+0.63*vL.y)*12.0 + 0.63*n2));
+      float flint = 0.44*n3 + 0.62*fibre + 0.35*n2;
+      vec3 skin = mix(rgb(0x211421),rgb(0x512a25),0.42+0.21*flint+0.3*flake.y);
+      skin = mix(skin,rgb(0x170e19),1.0 - cut(0.073,flake.x));
+      float grey = cut(0.34,flint) * (0.12 + 0.33*max(0.,n.y));
+      skin = mix(skin, mix(rgb(0x6c5050),rgb(0xac876f),cut(0.71,flint)), grey);
+      float pulse = 0.76+0.18*sin(4.1*vL.x+uTime*2.2)+0.16*n1;
+      float vein = (1.0-cut(0.105,flake.x)) * smoothstep(0.15,0.65,0.49+n1-0.42*n.y);
+      float slit = fractured ? (1.-smoothstep(0.012,0.18+0.11*n1,vUv.y)) : 0.;
+      float flare = 1.-smoothstep(0.05,0.54,abs(until+0.21));
+      float glow = (0.77+0.23*uFire)*pulse;
+      float inside = smoothstep(0.09,0.8,vUv.y);
+      float light = (0.33*vein + slit*(0.25+0.66*flare+0.26*n2)
+         + exposed*(0.17+0.47*inside+0.29*n3+0.19*flare))*glow;
+      float ember = smoothstep(0.11,0.84,light);
+      skin = mix(skin,rgb(0xc53011),smoothstep(0.04,0.38,light));
+      skin = mix(skin,rgb(0xffaf39),smoothstep(0.34,0.89,light));
+      vec3 core = rgb(0xff580c)*(0.18*vein + ember);
+      float k = max(smoothstep(0.,0.65,uFuel.y),max(0.76*heat,charFront));
+      float blend = max(k*ch, heat*max(slit,exposed));
+      col = mix(col, skin, blend);
+      em = mix(em, core, blend);
+      col = mix(col,vec3(0.035,0.018,0.025),ash*0.83);
+      em *= 1.-ash;
+    }
   }
-  if (uWood > 3.5 && uWeather.x>0.) {
+  if (wood > 3.5 && uWeather.x>0.) {
     // Dark basalt and a broken silver line where water catches on the lip.
     // Local coordinates keep the wet channels fixed on a kicked stone.
     float sunward=1.-smoothstep(1.5,3.2,length(hW.xz));
@@ -675,6 +723,12 @@ pub fn ground_fs() -> String {
         r#"
 uniform vec2 uWeather;
 uniform sampler2D uPaint; uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR;
+uniform vec4 uAsh0, uAsh1; // fallen charcoal stays when the new log enters
+float charcoalShade(vec2 p, vec4 bed, float grit) {
+  vec2 q = p - bed.xy;
+  q.x = max(abs(q.x) - 1.22*bed.z,0.);
+  return (1.-smoothstep(0.17,0.67,length(q)+0.35*grit))*bed.w;
+}
 uniform vec4 uSocket;                          // the gap a stone left: x, z, radius, 1 while it is empty
 uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
 uniform int uPrints; uniform vec4 uSole0; uniform vec4 uSole1; uniform vec2 uLift;
@@ -765,6 +819,9 @@ void main(){
     col = mix(col, base*tone*vec3(0.95, 0.80, 0.70), cut(0.0, R - rr)*cut(0.58, -side*rr/R));
   }
   col = mix(col, col*0.30, 1.0 - cut(0.03 + brush*0.10, far0));         // the logs sit down into the ash
+  float soot = max(charcoalShade(p,uAsh0,brush),charcoalShade(p,uAsh1,brush));
+  col *= 1.-0.75*soot;
+  col += rgb(0xe24311) * soot * (0.13 + 0.68*cut(0.80,t3.r+0.23*brush));
   col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
   col *= mix(0.42, 1.0, walkShadow(vW, vec3(0.0, 1.0, 0.0)));
   if (uWeather.x > 0.) {

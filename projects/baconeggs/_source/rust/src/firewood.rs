@@ -3,9 +3,10 @@
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
+use crate::charcoal::{Batch, Impact, Timber};
 use crate::face::{Expr, Mood};
 use crate::guest::{keys, Cue, Hand, Look};
-use crate::{smooth, sound, Node, Rng, PI};
+use crate::{smooth, sound, Node, PI};
 
 pub const KIND: usize = 3;
 pub const LIFE: f32 = 210.;
@@ -50,101 +51,99 @@ impl Split {
     fn resting(self) -> Mat4 {
         let k = self.spent();
         self.on_coals()
-            * Mat4::from_translation(-Vec3::Y * 0.086 * k)
+            * Mat4::from_translation(-Vec3::Y * 0.060 * k)
             * self.wood(self.seat())
-            * Mat4::from_scale(Vec3::new(1. - 0.12 * k, 1. - 0.58 * k, 1. - 0.42 * k))
+            * Mat4::from_scale(Vec3::new(1. - 0.035 * k, 1. - 0.21 * k, 1. - 0.18 * k))
     }
 }
 
-/// Two places for wood, even after a whole evening. Each has a small fixed bed of
-/// charcoal which emerges as the split yields and stays beneath its replacement.
+/// Two slots in the ring. Reuse a pair of fragment batches in each, so
+/// even a second request before the last coals have faded is continuous.
 pub struct Bed {
     pub node: usize,
     pub split: Option<Split>,
     pub collapse: f32,
     pub wick: f32,
-    coals: std::ops::Range<usize>,
+    pub coals: [Batch; 2],
 }
 
 impl Bed {
-    pub fn new(node: usize) -> Self {
-        Self { node, split: None, collapse: 0., wick: 1., coals: 0..0 }
+    pub fn new(node: usize, nodes: &mut Vec<Node>, order: &mut Vec<usize>) -> Self {
+        let coals = std::array::from_fn(|_| {
+            let i = nodes.len();
+            let mut ash = nodes[node].clone();
+            ash.mesh = None;
+            nodes.push(ash);
+            order.push(i);
+            Batch::new(i)
+        });
+        Self { node, split: None, collapse: 0., wick: 1., coals }
     }
 
-    pub fn bank(&mut self, nodes: &mut Vec<Node>, order: &mut Vec<usize>, lump: usize) {
-        let first = nodes.len();
-        // An uneven scatter of chips. Keep this independent of the visitor RNG.
-        let mut rng = Rng(0xA552 + self.node as u32);
-        for i in 0..20 {
-            let x = -1.42 + 0.15 * i as f32 + rng.range(-0.092, 0.092);
-            let size = rng.range(0.38, 1.05);
-            let bt = Vec3::new(x, crate::guest::GROUND + 0.074 * size, rng.range(0.51, 1.14));
-            let br = Quat::from_rotation_y(rng.range(-PI, PI)) * Quat::from_rotation_x(rng.range(-0.5, 0.5));
-            let bs = Vec3::new(rng.range(0.87, 1.46), 0.93, rng.range(0.66, 1.08)) * size;
-            let mesh = nodes[lump].mesh;
-            order.push(nodes.len());
-            nodes.push(Node {
-                parent: None,
-                bt,
-                br,
-                bs,
-                t: bt,
-                r: br,
-                s: Vec3::ZERO,
-                mesh,
-                world: Mat4::ZERO,
-                smear: Vec3::ZERO,
-            });
+    pub fn update(&mut self, dt: f32, visit: Option<&Gift>, nodes: &mut [Node], wood: &[Timber; 2]) -> Option<Impact> {
+        let mut impact = None;
+        for cohort in &mut self.coals {
+            if cohort.time >= 4. && cohort.age < 1. {
+                cohort.age = (cohort.age + dt / LIFE).min(1.);
+                if cohort.age >= 1. {
+                    nodes[cohort.node].mesh = None;
+                }
+            }
         }
-        self.coals = first..nodes.len();
-    }
-
-    pub fn update(&mut self, dt: f32, visit: Option<&Gift>, nodes: &mut [Node], mesh: Option<usize>) {
-        if let Some(s) = &mut self.split {
-            s.age = (s.age + dt).min(LIFE);
-        }
-        let mut pose = self.split.map(Split::resting);
+        let mut pose = None;
         if let Some(v) = visit {
             let t = v.beat();
+            // The original rear log has a different section. Every replacement
+            // uses Log1, turned toward its side of the ring.
+            let timber = &wood[if self.split.is_none() { v.slot } else { 0 }];
+            if nodes[self.node].mesh.is_some() && t < 4. {
+                self.coals.swap(0, 1);
+                let fuel = self.paint();
+                let batch = &mut self.coals[0];
+                batch.age = 0.;
+                batch.time = 0.;
+                batch.fuel = fuel;
+                nodes[batch.node] = nodes[self.node].clone();
+                nodes[batch.node].mesh = Some(timber.broken);
+                nodes[self.node].mesh = None;
+            }
             if t < 4. {
-                self.collapse = smooth(0.12, 3.88, t);
-                self.wick = 1. - self.collapse;
-                let stage = v.split.stage;
-                for (i, j) in self.coals.clone().enumerate() {
-                    let n = &mut nodes[j];
-                    let q = i as f32;
-                    let delay = 0.35 + n.bt.x.abs() * 1.2 + 0.22 * (q * 4.2).cos();
-                    let k = smooth(delay, delay + 0.68, t);
-                    let hop = (PI * k).sin() * v.motion();
-                    if self.split.is_none() {
-                        n.s = n.bs * smooth(delay - 0.3, delay + 0.16, t);
-                    }
-                    n.t = stage * (n.bt + Vec3::new(0.058 * q.cos(), 0.16, 0.095) * hop);
-                    n.r = stage * n.br * Quat::from_rotation_x(hop * 1.65);
+                self.collapse = smooth(0.71, 3.36, t);
+                self.wick = 1. - smooth(0.26, 2.64, t);
+                let n = &nodes[self.node];
+                let floor = (crate::guest::GROUND - n.t.y) / n.s.y;
+                impact = self.coals[0].fracture(timber, t, floor, v.motion(), v.split.seed);
+                if let Some(hit) = &mut impact {
+                    hit.at = n.t + n.r * (n.s * hit.at);
+                    hit.at.y = crate::guest::GROUND + 0.055;
                 }
             } else {
+                self.coals[0].time = 4.;
                 self.collapse = 0.;
                 self.wick = smooth(LIGHT, 12.65, t);
-                nodes[self.node].mesh = mesh;
+                nodes[self.node].mesh = Some(wood[0].whole);
                 self.split = Some(Split { age: t - LIGHT, ..v.split });
                 pose = Some(v.split.wood(v.log()));
             }
+            // Old ash is covered as the next generation falls.
+            let old = &mut self.coals[1];
+            old.age = old.age.max(smooth(0.7, 9.48, t));
+            if old.age >= 1. {
+                nodes[old.node].mesh = None;
+            }
+        } else if let Some(s) = &mut self.split {
+            s.age = (s.age + dt).min(LIFE);
+            pose = Some(s.resting());
         }
         if let Some(pose) = pose {
             let n = &mut nodes[self.node];
             (n.s, n.r, n.t) = pose.to_scale_rotation_translation();
         }
+        impact
     }
 
-    /// Progress of the fire across the bark, ageing, collapse, and variation.
     pub fn paint(&self) -> Vec4 {
-        let mut p = Vec4::new(-1., 0., self.collapse, 0.);
-        if let Some(s) = self.split {
-            p.x = smooth(0., 3.45, s.age);
-            p.y = s.spent();
-            p.w = s.seed;
-        }
-        p
+        self.split.map_or(Vec4::new(-1., 0., 0., 0.), |s| Vec4::new(smooth(0., 3.45, s.age), s.spent(), 0., s.seed))
     }
 }
 
@@ -200,8 +199,6 @@ impl Gift {
         let due = |at| before < at && at <= t;
         let mut cues = Vec::new();
         for (at, bit) in [
-            (0.65, sound::CHARCOAL),
-            (2.18, sound::CHARCOAL),
             (4.66, sound::SLEEVE),
             (TOUCH, sound::WOOD),
             (DOWN + 0.12, sound::CHARCOAL),
@@ -218,14 +215,7 @@ impl Gift {
                 cues.push(Cue::Foley(bit));
             }
         }
-        for (at, x, landing) in [
-            (0.94, -0.32, false),
-            (1.71, 0.71, false),
-            (2.49, -1.2, false),
-            (TOUCH, -1.12, true),
-            (DOWN, 0.94, true),
-            (11.22, -0.81, false),
-        ] {
+        for (at, x, landing) in [(TOUCH, -1.12, true), (DOWN, 0.94, true), (11.22, -0.81, false)] {
             if due(at) {
                 let pos = self.split.seat().transform_point3(Vec3::new(x * self.entry, -0.06, 0.24));
                 cues.push(Cue::Cinders { at: pos, landing });
@@ -585,8 +575,6 @@ mod tests {
             assert_eq!(
                 sounds,
                 [
-                    sound::CHARCOAL,
-                    sound::CHARCOAL,
                     sound::SLEEVE,
                     sound::WOOD,
                     sound::CHARCOAL,
@@ -721,14 +709,27 @@ mod tests {
             smear: Vec3::ZERO,
         }];
         let mut order = vec![0];
-        let mut bed = Bed::new(0);
-        bed.bank(&mut nodes, &mut order, 0);
+        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let wood = ["Log1", "Log2"].map(|name| {
+            let log = scene.nodes.iter().find(|n| n.name == name).unwrap();
+            Timber::fixture(&scene.meshes[log.mesh.unwrap()])
+        });
+        let mut bed = Bed::new(0, &mut nodes, &mut order);
         let size = nodes.len();
         for seed in [-0.5, 0.5, 1.] {
             let mut v = Gift::new(0., 1.03, 10.5, seed, 0., false);
-            for t in [3.95, 6., LIGHT, 14., END] {
+            let previous = bed.coals[0].node;
+            v.t = 0.;
+            bed.update(0., Some(&v), &mut nodes, &wood);
+            assert_eq!(bed.coals[1].node, previous);
+            assert_eq!(nodes[previous].mesh.is_some(), seed == 0.5);
+            assert!(nodes[bed.node].mesh.is_none());
+            let fallen = bed.coals[0].node;
+            for t in [3.95, 4.0, 6., LIGHT, 14., END] {
                 v.t = t;
-                bed.update(0., Some(&v), &mut nodes, Some(0));
+                bed.update(0., Some(&v), &mut nodes, &wood);
+                assert_eq!(nodes[fallen].mesh, Some(wood[0].broken));
+                assert_eq!(nodes[bed.node].mesh.is_some(), t >= 4.);
                 if t < 4. {
                     assert_eq!(bed.collapse, 1.);
                 }
@@ -737,16 +738,21 @@ mod tests {
                 }
             }
             let last = (nodes[0].t, nodes[0].s);
-            bed.update(0., None, &mut nodes, Some(0));
+            bed.update(0., None, &mut nodes, &wood);
             assert_eq!(last, (nodes[0].t, nodes[0].s));
             assert_eq!(bed.paint().w, seed);
+            assert!(nodes[previous].mesh.is_none());
+            if seed == -0.5 {
+                continue;
+            } // request the next gift immediately
             let mut prev = last.1.y;
             for _ in 0..3 {
-                bed.update(70., None, &mut nodes, Some(0));
+                bed.update(70., None, &mut nodes, &wood);
                 assert!(nodes[0].s.y < prev && nodes[0].s.y > 0.);
                 prev = nodes[0].s.y;
             }
             assert_eq!(bed.split.unwrap().age, LIFE);
+            assert!(nodes[fallen].mesh.is_none());
             assert_eq!(nodes.len(), size);
         }
     }

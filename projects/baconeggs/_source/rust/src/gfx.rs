@@ -98,6 +98,10 @@ impl<'a> U<'a> {
         self.gl.uniform4f(self.loc(n).as_ref(), v.x, v.y, v.z, v.w);
         self
     }
+    pub fn matrices(&self, n: &'static str, values: &[f32]) -> &Self {
+        self.gl.uniform_matrix4fv_with_f32_array(self.loc(n).as_ref(), false, values);
+        self
+    }
     pub fn m4(&self, n: &'static str, m: &Mat4) -> &Self {
         self.gl.uniform_matrix4fv_with_f32_array(self.loc(n).as_ref(), false, &m.to_cols_array());
         self

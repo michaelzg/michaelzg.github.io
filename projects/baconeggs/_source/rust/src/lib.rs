@@ -4,6 +4,7 @@
 mod assets;
 mod beetle;
 mod camper;
+mod charcoal;
 mod dust;
 mod face;
 mod firefly;
@@ -66,6 +67,7 @@ impl Rng {
     }
 }
 
+#[derive(Clone)]
 struct Node {
     parent: Option<usize>,
     bt: Vec3,
@@ -98,7 +100,7 @@ enum Kind {
     Yolk,
     Shell,
     Ground,
-    /// Bark 0, riven face 1, sawn end 2, coal 3, stone 4.
+    /// Bark 0, riven face 1, sawn end 2, coal 3, stone 4, broken timber 5.
     Wood(f32),
 }
 
@@ -635,6 +637,7 @@ pub struct App {
     camper: Vec<Piece>,
     toast: Option<(Vec<Piece>, Prog)>,
     beds: [firewood::Bed; 2],
+    timber: [charcoal::Timber; 2],
     visit: Option<Guest>,
     /// How often each kind has come, which two came last, and the one that has been sent for.
     visits: [u32; guest::KINDS],
@@ -900,6 +903,12 @@ impl App {
         let noise = flame::noise(&gl);
 
         let beetle = beetle::mesh(&gl);
+        let mut order = asset.order.clone();
+        let logs = [get("Log1")?, get("Log2")?];
+        let timber = [nodes[logs[0]].mesh.ok_or("Log1 mesh")?, nodes[logs[1]].mesh.ok_or("Log2 mesh")?].map(|whole| {
+            charcoal::Timber::new(&gl, whole, &asset.meshes[whole], &mut meshes)
+        });
+        let beds = logs.map(|i| firewood::Bed::new(i, &mut nodes, &mut order));
         let mut app = App {
             beetle,
             perches: Vec::new(),
@@ -911,7 +920,7 @@ impl App {
             gl,
             p,
             nodes,
-            order: asset.order.clone(),
+            order,
             meshes,
             quad,
             empty,
@@ -1029,7 +1038,8 @@ impl App {
             visitors: None,
             camper: Vec::new(),
             toast: None,
-            beds: [firewood::Bed::new(get("Log1")?), firewood::Bed::new(get("Log2")?)],
+            beds,
+            timber,
             visit: None,
             visits: [0; guest::KINDS],
             last_two: [None; 2],
@@ -1050,9 +1060,6 @@ impl App {
             app.nodes[i].t = at;
             let shape = app.nodes[i].mesh.map_or(Vec::new(), |m| asset.meshes[m].iter().flat_map(|p| p.pos.iter().map(|v| Vec3::from(*v))).collect());
             app.shapes.insert(i, shape);
-        }
-        for bed in &mut app.beds {
-            bed.bank(&mut app.nodes, &mut app.order, get("Coal4")?);
         }
         app.update_world();
         // Save the actual crests after seating the two loose stones in their sockets.
@@ -1836,11 +1843,21 @@ impl App {
         self.pending_sounds |= self.weather.step(dt, self.theta, free, camper_free);
         self.pending_sounds |= self.rain.step(dt, &mut self.weather, &self.nodes, free);
         let gift = self.visit.as_ref().and_then(Guest::firewood);
-        let mesh = self.nodes[self.beds[0].node].mesh;
         for (i, bed) in self.beds.iter_mut().enumerate() {
             let visit = gift.filter(|v| v.slot == i);
             if visit.is_none() && bed.split.is_none() { continue; }
-            bed.update(dt, visit, &mut self.nodes, mesh);
+            if let Some(hit) = bed.update(dt, visit, &mut self.nodes, &self.timber) {
+                if hit.audible { self.pending_sounds |= sound::CHARCOAL; }
+                if !self.reduced {
+                    // Only the outside pieces kick up ash. Send it along
+                    // the ground, clear of the face from either side.
+                    if hit.at.x.abs() > 0.68 {
+                        let out = Vec3::X * hit.at.x.signum();
+                        self.dust.fling(hit.at, out * 0.85, 2, 0.28);
+                    }
+                    self.fx.sparks(hit.at, 3, 0.88);
+                }
+            }
             let n = &self.nodes[bed.node];
             let axis = n.r * Vec3::X * (1.78 * n.s.x);
             let (a, b) = (n.t - axis, n.t + axis);
@@ -2654,17 +2671,17 @@ impl App {
         out
     }
 
+    fn fragments(&self, ni: usize) -> &charcoal::Batch {
+        self.beds.iter().flat_map(|b| &b.coals).find(|b| b.node == ni).expect("fractured log")
+    }
+
     /// Which way each mesh flexes: rashers sizzle, yolks and whites slosh.
-    fn deform(&self, ni: usize, kind: Kind, half: Vec3) -> (Vec4, Vec2) {
+    fn deform(&self, u: &gfx::U, ni: usize, kind: Kind, half: Vec3) -> (Vec4, Vec2) {
         match kind {
-            Kind::Wood(w) if w < 2.5 => {
-                if let Some(bed) = self.beds.iter().find(|b| b.node == ni) {
-                    if bed.collapse > 0. || bed.split.is_some() {
-                        let paint = bed.paint();
-                        return (Vec4::new(8., paint.z, paint.y, paint.w), Vec2::ZERO);
-                    }
-                }
-                (Vec4::ZERO, Vec2::ZERO)
+            Kind::Wood(5.) => {
+                let batch = self.fragments(ni);
+                u.matrices("uShard[0]", &batch.transforms);
+                (Vec4::new(8., batch.time, batch.age, batch.ground), Vec2::ZERO)
             }
             Kind::Bacon(_) => {
                 let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
@@ -2715,7 +2732,7 @@ impl App {
             for &ni in &self.order {
                 let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
                 let prim = &self.meshes[mi][0];
-                let deform = if matches!(prim.kind, Kind::Wood(_)) { self.deform(ni, prim.kind, prim.half).0 } else { Vec4::ZERO };
+                let deform = if matches!(prim.kind, Kind::Wood(_)) { self.deform(u, ni, prim.kind, prim.half).0 } else { Vec4::ZERO };
                 u.m4("uModel", &self.nodes[ni].world).v4("uDeform", deform);
                 for prim in &self.meshes[mi] {
                     if !matches!(prim.kind, Kind::Shell | Kind::Ground | Kind::Oil) {
@@ -2800,7 +2817,7 @@ impl App {
                     Kind::Wood(_) => &self.p.wood,
                 };
                 let u = prog.bind(gl);
-                let (deform, wob) = self.deform(ni, prim.kind, prim.half);
+                let (deform, wob) = self.deform(&u, ni, prim.kind, prim.half);
                 u.m4("uModel", &model).m3("uNrmMat", &nrm).v3("uSmear", self.smear(ni)).v4("uDeform", deform).v2("uWob", wob);
                 match prim.kind {
                     Kind::Iron => {
@@ -2831,12 +2848,27 @@ impl App {
                     }
                     Kind::Wood(w) => {
                         let n = &self.nodes[ni];
-                        let fuel = self.beds.iter().find(|b| b.node == ni).map_or(Vec4::new(-1., 0., 0., 0.), firewood::Bed::paint);
+                        let mut fuel = Vec4::new(-1., 0., 0., 0.);
+                        let mut seed = ni;
+                        for bed in &self.beds {
+                            if bed.node == ni {
+                                fuel = bed.paint();
+                            } else if let Some(batch) = bed.coals.iter().find(|b| b.node == ni) {
+                                fuel = batch.fuel;
+                                seed = bed.node;
+                            }
+                        }
                         u.v4("uFuel", fuel);
-                        u.f("uWood", w).f("uBurn", self.burn).f("uSeed", (ni % 7) as f32).f("uReach", 3.1 + 1.9 * smooth(0.1, 0.9, n.t.distance(n.bt))).m4("uHome", &Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt));
+                        u.f("uWood", w).f("uBurn", self.burn).f("uSeed", (seed % 7) as f32).f("uReach", 3.1 + 1.9 * smooth(0.1, 0.9, n.t.distance(n.bt))).m4("uHome", &Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt));
                     }
                     Kind::Ground => {
                         u.v4("uLog0", self.logs[0]).v4("uLog1", self.logs[1]).v2("uLogR", self.log_r);
+                        for (bed, name) in self.beds.iter().zip(["uAsh0", "uAsh1"]) {
+                            let batch = &bed.coals[0];
+                            let n = &self.nodes[batch.node];
+                            let density = bed.coals.iter().map(|b| smooth(0.56, 2.87, b.time) * (1. - b.age)).fold(0., f32::max);
+                            u.v4(name, Vec4::new(n.t.x, n.t.z, n.s.x, density));
+                        }
                         u.v4("uSocket", self.visit.as_ref().map_or(Vec4::ZERO, |v| v.hiker().map_or(Vec4::ZERO, |v| v.socket()))).i("uPrints", self.prints.len() as i32);
                         for (name, (at, born)) in PRINTS.iter().zip(&self.prints) {
                             let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
@@ -2947,10 +2979,15 @@ impl App {
                     Kind::Bacon(_) => (1.9, 0x3d0f18),
                     Kind::Egg(_) => (1.8, 0x4a2014),
                     Kind::Yolk => (1.6, 0x7a2c06),
+                    Kind::Wood(5.) => {
+                        let b = self.fragments(ni);
+                        let width = (2.0 - 1.22 * smooth(0., 1.2, b.time)) * (1. - b.age);
+                        (width, 0x0e070c)
+                    }
                     Kind::Wood(_) => (2.0, 0x0e070c),
                     Kind::Oil | Kind::Shell | Kind::Ground => continue,
                 };
-                let (deform, wob) = self.deform(ni, prim.kind, prim.half);
+                let (deform, wob) = self.deform(&u, ni, prim.kind, prim.half);
                 u.v4("uDeform", deform).v2("uWob", wob).f("uWidth", w * dpr).v3("uCol", srgb(col));
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
