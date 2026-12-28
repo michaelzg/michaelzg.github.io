@@ -3,6 +3,7 @@
 use glam::{Quat, Vec2, Vec3};
 
 use crate::face::Mood;
+use crate::firefly::Reply;
 use crate::hiker::Visit;
 use crate::smooth;
 use crate::thief::Raid;
@@ -12,6 +13,9 @@ pub const GROUND: f32 = -0.67;
 
 /// Something that just happened, for the scene to react to.
 pub enum Cue {
+    /// His first, too-loud reply and the two small lights that follow.
+    Breath,
+    Whisper,
     /// A boot came down: where its sole is, which way it points, how hard it hit, and which foot (-1 mirrored).
     Step { at: Vec3, along: Vec3, weight: f32, side: f32 },
     /// A boot pushed off.
@@ -62,16 +66,18 @@ pub fn keys(k: &[(f32, f32)], u: f32) -> f32 {
 pub enum Guest {
     Hiker(Visit),
     Thief(Raid),
+    Firefly(Reply),
 }
 
 /// How many kinds there are, in the order the page numbers its buttons.
-pub const KINDS: usize = 2;
+pub const KINDS: usize = 3;
 
 macro_rules! each {
     ($me:expr, $v:ident => $do:expr) => {
         match $me {
             Guest::Hiker($v) => $do,
             Guest::Thief($v) => $do,
+            Guest::Firefly($v) => $do,
         }
     };
 }
@@ -81,6 +87,7 @@ impl Guest {
         match self {
             Guest::Hiker(_) => 0,
             Guest::Thief(_) => 1,
+            Guest::Firefly(_) => 2,
         }
     }
 
@@ -107,7 +114,7 @@ impl Guest {
         each!(self, v => v.turn())
     }
 
-    /// 0 to 1: how much the camera has stepped back to take it all in.
+    /// How far the camera has eased from the viewer’s framing toward the visitor’s.
     pub fn wide(&self) -> f32 {
         each!(self, v => v.wide())
     }
@@ -117,6 +124,7 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.dir,
             Guest::Thief(_) => -1.0,
+            Guest::Firefly(_) => 1.0,
         }
     }
 
@@ -129,8 +137,13 @@ impl Guest {
     pub fn prize(&self) -> Vec3 {
         match self {
             Guest::Hiker(v) => v.stone().0,
+            Guest::Firefly(v) => v.ember().truncate(),
             Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
         }
+    }
+
+    pub fn firefly(&self) -> Option<&Reply> {
+        if let Guest::Firefly(v) = self { Some(v) } else { None }
     }
 
     pub fn hiker(&self) -> Option<&Visit> {

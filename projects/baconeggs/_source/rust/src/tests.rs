@@ -221,3 +221,92 @@ fn frying_follows_each_piece_from_contact_to_liftoff() {
     assert_eq!(piece.contact(1.2, 0.0), 1.0);
     assert_eq!(piece.contact(1.2, 0.1), 0.0);
 }
+
+#[test]
+fn firefly_pulses_are_answered_in_the_same_rhythm_then_everything_fades() {
+    let stone = Vec3::new(1.5, -0.36, 1.6);
+    let mut v = firefly::Reply::new(&[stone], 0.0, 0, false);
+    let mut calls = Vec::new();
+    let mut replies = Vec::new();
+    let (mut green, mut gold) = (false, false);
+    for i in 200..1150 {
+        v.t = i as f32 / 100.0;
+        let (g, y) = (v.lantern(), v.ember());
+        if g.w > 0.65 && !green {
+            assert_eq!(g.truncate(), stone + Vec3::Y * 0.076);
+            assert_eq!(v.insect(g.truncate()).1, 0.0);
+            calls.push(i);
+        }
+        if y.w > 0.65 && !gold {
+            let hand = v.hand(Vec3::ZERO).unwrap();
+            assert_eq!(hand.grip, 1.0);
+            assert!(y
+                .truncate()
+                .abs_diff_eq(hand.at + v.fingers().0 * 0.38, 1e-5));
+            replies.push(i);
+        }
+        (green, gold) = (g.w > 0.65, y.w > 0.65);
+    }
+    assert_eq!((calls.len(), replies.len()), (2, 2));
+    assert_eq!(calls[1] - calls[0], replies[1] - replies[0]);
+    v.t = 13.2;
+    let (g, y) = (v.lantern(), v.ember());
+    assert!((0.25..0.43).contains(&g.truncate().distance(y.truncate())));
+    assert!(g.w > 0.6 && y.w > 0.6 && v.echoes().next().is_none());
+    v.t = 15.65;
+    assert_eq!(v.mind().0, Mood::Tender);
+    assert!(v.echoes().filter(|(l, _)| l.w > 0.1 && l.z < -1.0).count() >= 20);
+    v.t = 18.0;
+    assert!(v.over() && v.hand(Vec3::ZERO).is_none());
+    assert_eq!(v.lantern().w + v.ember().w + v.wide(), 0.0);
+    assert!(v.echoes().all(|(l, _)| l.w == 0.0));
+}
+
+#[test]
+fn firefly_takes_eighteen_seconds_with_one_puff_and_two_quiet_sound_cues() {
+    for dt in [0.05, 1.0 / 60.0] {
+        let mut v = Guest::Firefly(firefly::Reply::new(&[Vec3::X], 0.0, 0, true));
+        assert_eq!(v.kind(), 2);
+        let mut sounds = Vec::new();
+        while !v.over() && v.time() < 19.0 {
+            assert_eq!(v.wide(), 0.0); // no camera movement in reduced motion
+            for cue in v.step(dt) {
+                sounds.push(match cue {
+                    Cue::Breath => sound::BREATH,
+                    Cue::Whisper => sound::WHISPER,
+                    _ => panic!("unexpected cue"),
+                });
+            }
+        }
+        assert!((18.0..18.0 + dt + 0.001).contains(&v.time()));
+        assert_eq!(sounds, [sound::BREATH, sound::WHISPER, sound::WHISPER]);
+    }
+}
+
+#[test]
+fn the_firefly_chooses_a_foreground_stone_clear_of_the_handle_after_orbiting() {
+    let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+    let stones: Vec<_> = scene
+        .nodes
+        .iter()
+        .filter(|n| n.name.starts_with("Stone"))
+        .map(|n| n.t)
+        .collect();
+    for i in 0..36 {
+        let theta = TAU * i as f32 / 36.0;
+        let mut visit = firefly::Reply::new(&stones, theta, i, false);
+        visit.t = 2.6;
+        assert!(
+            visit
+                .lantern()
+                .truncate()
+                .dot(Quat::from_rotation_y(theta) * Vec3::Z)
+                > 0.5
+        );
+        visit.t = 13.5;
+        for light in [visit.lantern(), visit.ember()] {
+            let p = light.truncate();
+            assert!(p.distance(HANDLE * p.dot(HANDLE).max(0.0) + Vec3::Y * 0.94) > 0.45);
+        }
+    }
+}

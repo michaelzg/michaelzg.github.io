@@ -67,13 +67,18 @@
   @keyframes blink { 0%, 90%, 93.5%, 96%, 100% { transform: none; } 91.5%, 94.7% { transform: scaleY(.06); } }
   .pupils { transition: transform .3s ease; }
   .print { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
+  .lantern { transition: color .4s ease, filter .4s ease; }
+  button:is(:focus-visible, [data-state="here"]) .lantern {
+    color: #e6ff9c; filter: drop-shadow(0 0 3px #c3fc6f);
+  }
   @media (hover: hover) {
     button:hover .pupils { transform: translate(-1.7px, -.9px); }
     button:hover .print { transform: rotate(-9deg) translateY(-1px); }
+    button:hover .lantern { color: #e6ff9c; }
   }
   @media (prefers-reduced-motion: reduce) {
     #hint.show, .eye, #events [data-state="coming"] { animation: none; }
-    .pupils, .print { transition: none; }
+    .pupils, .print, .lantern { transition: none; }
   }
 </style>
 </head>
@@ -111,6 +116,20 @@
       <g class="eye"><ellipse cx="29.7" cy="24" rx="5.7" ry="5.9" fill="currentColor"/><g class="pupils"><ellipse cx="29.1" cy="24.3" rx="2.7" ry="3.5" fill="#17122a"/><circle cx="28.1" cy="22.7" r="1.1" fill="currentColor"/></g></g>
     </svg>
   </button>
+  <button type="button" aria-label="The Firefly’s Reply">
+    <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
+      <g transform="rotate(32 22 22)">
+        <path d="M21 12q-1-5-5-6m7 6q1-5 5-6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        <circle cx="22" cy="13.5" r="3.3"/>
+        <path opacity=".78" d="M18.4 17C12 14 4.5 16 6 21s8.5 2.3 12.4-4zm7.2 0C32 14 39.5 16 38 21s-8.5 2.3-12.4-4z"/>
+        <ellipse cx="22" cy="20.5" rx="3.2" ry="3.9"/>
+        <g class="lantern">
+          <circle cx="22" cy="30" r="4.5"/>
+          <path d="M22 37.5v2.3m-5.7-5-2 1.6m13.4-1.6 2 1.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </g>
+      </g>
+    </svg>
+  </button>
 </div>
 
 <div id="sound" role="group" aria-label="Sound" hidden>
@@ -136,7 +155,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=6';
+import init, { App } from './pkg/hearth.js?v=7';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -146,7 +165,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=7') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -244,7 +263,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=1').then(({ setupSound }) => { soundFrame = setupSound(); })
+  import('./sound.js?v=2').then(({ setupSound }) => { soundFrame = setupSound(); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>

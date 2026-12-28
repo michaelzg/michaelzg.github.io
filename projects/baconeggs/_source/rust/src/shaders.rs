@@ -117,6 +117,22 @@ vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), 
 // hard edge, one pixel wide, wherever v crosses e
 float cut(float e, float v){ float w = fwidth(v)*0.75 + 1e-5; return smoothstep(e - w, e + w, v); }
 float hair(float v, float at, float w){ float a = fwidth(v)*0.75 + 1e-5; return 1.0 - smoothstep(w - a, w + a, abs(v - at)); }
+// Short pools on the painted stones and a sliver reflected in the iron.
+uniform vec4 uGreen, uGold, uBreath;
+float glint(vec4 light, vec3 w, vec3 n, float metal){
+  vec3 d = light.xyz - w;
+  float r2 = dot(d, d);
+  vec3 l = d*inversesqrt(max(0.0001, r2));
+  float facing = max(0.0, dot(l,n));
+  float spec = max(0.0, dot(l, reflect(normalize(w - uCam), n)));
+  return light.w * facing * (0.28/(1.0 + 26.0*r2) + metal*pow(spec, 38.0)/(1.0 + r2));
+}
+vec3 replyLight(vec3 w, vec3 n, float metal){
+  if (uGreen.w + uGold.w + uBreath.w <= 0.0) return vec3(0.0);
+  return vec3(0.52, 1.0, 0.10)*glint(uGreen, w, n, metal)
+       + vec3(1.0, 0.56, 0.08)*glint(uGold, w, n, metal)
+       + vec3(1.0, 0.29, 0.04)*uBreath.w*max(0.0, 1.0 - length(w - uBreath.xyz));
+}
 float handLight(vec3 w){ return uHand.w*clamp(1.18 - length(w - uHand.xyz)/1.65, 0.0, 1.0); }
 "#;
 
@@ -385,6 +401,7 @@ void main(){
   // a warm hairline round the lip from the tongues behind it
   float edge = cut(0.66, 1.0 - max(dot(n, v), 0.0))*smoothstep(0.02, 0.10, vW.y - uPan.y);
   col = mix(col, rgb(0xff7a2a)*uFire, edge*0.75*(1.0 - smoothstep(1.2, 1.9, length(vW.xz - uPan.xz))));
+  col += replyLight(vW, n, 0.86);
   o = vec4(col, 1.0); oG = vec4(rgb(0xff7a1c)*cut(0.80, glow)*0.15, 0.0);
 }"#
     )
@@ -567,6 +584,7 @@ void main(){
     col = mix(col, rgb(0x2a1010), hair(burnt, 0.0, 0.020)*0.8);
     col = mix(col, col*vec3(0.62, 0.42, 0.36), (1.0 - ch)*cut(-0.10 + 0.03*n2, burnt));
   }
+  col += replyLight(vW, n, 0.16);
   o = vec4(col, 1.0); oG = vec4(em*0.55, 0.0);
 }"#
     )
@@ -670,6 +688,7 @@ void main(){
   col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
   col *= mix(0.42, 1.0, walkShadow(vW, vec3(0.0, 1.0, 0.0)));
   col = mix(col, NIGHT, smoothstep(3.4, 9.0, length(p)));
+  col += replyLight(vW, vec3(0.0,1.0,0.0), 0.0);
   // live embers in the ash
   vec4 e = cell(p, 11.0, 7.0, 0.05, 0.12);
   float em = disc(e.x, px)*step(e.y, 0.16)*(1.0 - smoothstep(1.0, 1.9, d))*(0.5 + 0.5*sin(uTime*(1.1 + e.y*6.0) + e.y*50.0));
