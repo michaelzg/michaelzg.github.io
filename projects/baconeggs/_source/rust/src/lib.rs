@@ -332,10 +332,10 @@ pub struct App {
     names: HashMap<String, usize>,
     quad: Mesh,
     empty: WebGlVertexArrayObject,
-    embers: (Mesh, i32),
-    burst: (Mesh, i32),
-    sparks: (Mesh, i32),
-    beads: (Mesh, i32),
+    embers: Option<Mesh>,
+    burst: Option<Mesh>,
+    sparks: Option<Mesh>,
+    beads: Option<Mesh>,
     fire_box: Mesh,
     fire_box_wide: Mesh,
     noise: WebGlTexture,
@@ -472,8 +472,103 @@ fn err(e: impl ToString) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
 
-fn points_mesh(gl: &GL, a: &[f32], b: &[f32]) -> (Mesh, i32) {
-    (gfx::mesh(gl, &[(0, 4, a), (1, 4, b)], None), (a.len() / 4) as i32)
+fn points_mesh(gl: &GL, a: &[f32], b: &[f32]) -> Mesh {
+    gfx::mesh(gl, &[(0, 4, a), (1, 4, b)], None)
+}
+
+fn free_targets(gl: &GL, rt: &Targets) {
+    rt.msaa.free(gl);
+    gl.delete_texture(Some(&rt.depth));
+    gl.delete_framebuffer(Some(&rt.flat));
+    gl.delete_framebuffer(Some(&rt.deep));
+    for t in [&rt.scene, &rt.glow, &rt.fire, &rt.half_a, &rt.half_b, &rt.q_a, &rt.q_b] {
+        t.free(gl);
+    }
+}
+
+fn build_targets(gl: &GL, w: i32, h: i32, fs: f32, samples: i32, hdr: bool) -> Result<Targets, String> {
+    let scene = Target::new(gl, w, h, hdr)?;
+    let glow = match Target::new(gl, w, h, false) {
+        Ok(t) => t,
+        Err(e) => {
+            scene.free(gl);
+            return Err(e);
+        }
+    };
+    let depth = match gfx::depth_texture(gl, w, h) {
+        Ok(d) => d,
+        Err(e) => {
+            scene.free(gl);
+            glow.free(gl);
+            return Err(e);
+        }
+    };
+    let cleanup_base = |gl: &GL| {
+        scene.free(gl);
+        glow.free(gl);
+        gl.delete_texture(Some(&depth));
+    };
+    let msaa = match Msaa::new(gl, w, h, samples, hdr) {
+        Ok(m) => m,
+        Err(e) => {
+            cleanup_base(gl);
+            return Err(e);
+        }
+    };
+    let flat = match gfx::framebuffer(gl, &scene.tex, &glow.tex, None) {
+        Ok(fb) => fb,
+        Err(e) => {
+            msaa.free(gl);
+            cleanup_base(gl);
+            return Err(e);
+        }
+    };
+    let deep = match gfx::framebuffer(gl, &scene.tex, &glow.tex, Some(&depth)) {
+        Ok(fb) => fb,
+        Err(e) => {
+            gl.delete_framebuffer(Some(&flat));
+            msaa.free(gl);
+            cleanup_base(gl);
+            return Err(e);
+        }
+    };
+    let specs = [
+        ((w as f32 * fs).ceil() as i32, (h as f32 * fs).ceil() as i32, hdr),
+        ((w / 2).max(1), (h / 2).max(1), hdr),
+        ((w / 2).max(1), (h / 2).max(1), hdr),
+        ((w / 4).max(1), (h / 4).max(1), hdr),
+        ((w / 4).max(1), (h / 4).max(1), hdr),
+    ];
+    let mut extras: Vec<Target> = Vec::with_capacity(5);
+    for (tw, th, thdr) in specs {
+        match Target::new(gl, tw.max(1), th.max(1), thdr) {
+            Ok(t) => extras.push(t),
+            Err(e) => {
+                for t in &extras {
+                    t.free(gl);
+                }
+                gl.delete_framebuffer(Some(&deep));
+                gl.delete_framebuffer(Some(&flat));
+                msaa.free(gl);
+                cleanup_base(gl);
+                return Err(e);
+            }
+        }
+    }
+    let mut it = extras.into_iter();
+    Ok(Targets {
+        msaa,
+        flat,
+        deep,
+        fire: it.next().unwrap(),
+        depth,
+        scene,
+        glow,
+        half_a: it.next().unwrap(),
+        half_b: it.next().unwrap(),
+        q_a: it.next().unwrap(),
+        q_b: it.next().unwrap(),
+    })
 }
 
 /// Box the flame volume is ray-marched inside (world space).
@@ -604,9 +699,6 @@ impl App {
             None,
         );
         let empty = gl.create_vertex_array().ok_or("vao")?;
-        // placeholders, replaced in build_effects once the scene is laid out
-        let dummy = || points_mesh(&gl, &[0.0; 4], &[1.0; 4]);
-        let (d1, d2, d3, d4) = (dummy(), dummy(), dummy(), dummy());
         let fire_box = box_mesh(&gl, flame::MIN, flame::MAX);
         let fire_box_wide = box_mesh(&gl, flame::WIDE_MIN, flame::WIDE_MAX);
         let dust = dust::Dust::new(&gl);
@@ -623,10 +715,10 @@ impl App {
             names,
             quad,
             empty,
-            embers: d1,
-            burst: d2,
-            sparks: d3,
-            beads: d4,
+            embers: None,
+            burst: None,
+            sparks: None,
+            beads: None,
             fire_box,
             fire_box_wide,
             noise,
@@ -757,39 +849,38 @@ impl App {
         self.css_w = css_w.max(1.0);
         self.css_h = css_h.max(1.0);
         let (w, h) = (w.max(1), h.max(1));
+        if self.gl.is_context_lost() {
+            self.rt = None;
+            return;
+        }
         if self.w == w && self.h == h && self.rt.is_some() { return; }
         self.w = w;
         self.h = h;
         let aspect = self.w as f32 / self.h as f32;
         let base = 32f32.to_radians();
         self.fov = if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) };
-        let gl = &self.gl;
         if let Some(rt) = self.rt.take() {
-            rt.msaa.free(gl);
-            gl.delete_texture(Some(&rt.depth));
-            gl.delete_framebuffer(Some(&rt.flat));
-            gl.delete_framebuffer(Some(&rt.deep));
-            for t in [&rt.scene, &rt.glow, &rt.fire, &rt.half_a, &rt.half_b, &rt.q_a, &rt.q_b] {
-                t.free(gl);
-            }
+            free_targets(&self.gl, &rt);
         }
         let (w, h) = (self.w, self.h);
         // fire is soft: about one sample to each CSS pixel is plenty
         let fs = self.fire_scale();
-        let (scene, glow, depth) = (Target::new(gl, w, h, self.hdr), Target::new(gl, w, h, false), gfx::depth_texture(gl, w, h));
-        self.rt = Some(Targets {
-            msaa: Msaa::new(gl, w, h, self.samples, self.hdr),
-            flat: gfx::framebuffer(gl, &scene.tex, &glow.tex, None),
-            deep: gfx::framebuffer(gl, &scene.tex, &glow.tex, Some(&depth)),
-            fire: Target::new(gl, (w as f32 * fs).ceil() as i32, (h as f32 * fs).ceil() as i32, self.hdr),
-            depth,
-            scene,
-            glow,
-            half_a: Target::new(gl, (w / 2).max(1), (h / 2).max(1), self.hdr),
-            half_b: Target::new(gl, (w / 2).max(1), (h / 2).max(1), self.hdr),
-            q_a: Target::new(gl, (w / 4).max(1), (h / 4).max(1), self.hdr),
-            q_b: Target::new(gl, (w / 4).max(1), (h / 4).max(1), self.hdr),
-        });
+        let mut attempts = Vec::with_capacity(3);
+        attempts.push((self.samples, self.hdr));
+        if self.hdr {
+            attempts.push((self.samples, false));
+        }
+        if self.samples > 0 {
+            attempts.push((0, false));
+        }
+        for (samples, hdr) in attempts {
+            if let Ok(rt) = build_targets(&self.gl, w, h, fs, samples, hdr) {
+                self.samples = samples;
+                self.hdr = hdr;
+                self.rt = Some(rt);
+                break;
+            }
+        }
     }
 
     pub fn pointer_down(&mut self, id: i32, x: f32, y: f32, now: f64) {
@@ -1307,7 +1398,7 @@ impl App {
                 beads_b.extend_from_slice(&[rng.range(0.5, 1.3), rng.range(0.022, 0.04), 0.0, 0.0]);
             }
         }
-        self.beads = points_mesh(&self.gl, &beads_a, &beads_b);
+        self.beads = Some(points_mesh(&self.gl, &beads_a, &beads_b));
         for k in 0..3 {
             let (e, y) = (self.node(&format!("Egg{}", k + 1)), self.node(&format!("Egg{}_Yolk", k + 1)));
             let reach = |i: usize| self.nodes[i].mesh.map_or(0.3, |m| self.meshes[m][0].half.x.min(self.meshes[m][0].half.z));
@@ -1334,7 +1425,7 @@ impl App {
             a.extend_from_slice(&[ang.cos() * r, rng.range(0.05, 0.1), ang.sin() * r, rng.next()]);
             b.extend_from_slice(&[rng.range(0.9, 2.6), rng.range(0.12, 0.4), rng.range(-0.3, 0.3), rng.range(-0.3, 0.3)]);
         }
-        self.sparks = points_mesh(&self.gl, &a, &b);
+        self.sparks = Some(points_mesh(&self.gl, &a, &b));
 
         // embers drifting off the flames (world)
         let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -1344,7 +1435,7 @@ impl App {
             a.extend_from_slice(&[ang.cos() * r, rng.range(0.4, 0.9), ang.sin() * r * 0.9, rng.next()]);
             b.extend_from_slice(&[rng.range(0.3, 0.6), rng.range(1.2, 2.4), rng.range(0.0, TAU), 0.0]);
         }
-        self.embers = points_mesh(&self.gl, &a, &b);
+        self.embers = Some(points_mesh(&self.gl, &a, &b));
 
         // poke burst (world, from the spirit's face)
         let (mut a, mut b) = (Vec::new(), Vec::new());
@@ -1353,7 +1444,7 @@ impl App {
             a.extend_from_slice(&[ang.cos() * 0.9, 0.45 + rng.range(-0.1, 0.25), 0.35 + ang.sin() * 0.7, 0.0]);
             b.extend_from_slice(&[rng.next(), rng.range(0.5, 2.8), rng.range(0.0, TAU), 0.0]);
         }
-        self.burst = points_mesh(&self.gl, &a, &b);
+        self.burst = Some(points_mesh(&self.gl, &a, &b));
     }
 
     /// Coast the camera to rest.
@@ -2001,6 +2092,7 @@ impl App {
     }
 
     fn render(&mut self) {
+        if self.gl.is_context_lost() { return; }
         let Some(rt) = &self.rt else { return };
         let gl = &self.gl;
         let (view, proj, cam) = self.camera();
@@ -2328,7 +2420,7 @@ impl App {
         let u = self.p.points.bind(gl);
         u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at).v3("uBurstOff", self.burst_offset);
         u.m4("uModel", &pan_w).f("uMode", 3.0);
-        self.beads.0.draw(gl, GL::POINTS);
+        if let Some(m) = &self.beads { m.draw(gl, GL::POINTS); }
 
         // steam
         let u = self.p.steam.bind(gl);
@@ -2348,11 +2440,11 @@ impl App {
         let u = self.p.points.bind(gl);
         u.m4("uView", &view).m4("uProj", &proj).f("uTime", tt).f("uScale", scale).f("uHide", hide).f("uBurst", self.burst_at).v3("uBurstOff", self.burst_offset);
         u.m4("uModel", &pan_w).f("uMode", 1.0);
-        self.sparks.0.draw(gl, GL::POINTS);
+        if let Some(m) = &self.sparks { m.draw(gl, GL::POINTS); }
         u.m4("uModel", &Mat4::IDENTITY).f("uMode", 0.0);
-        self.embers.0.draw(gl, GL::POINTS);
+        if let Some(m) = &self.embers { m.draw(gl, GL::POINTS); }
         u.f("uMode", 2.0);
-        self.burst.0.draw(gl, GL::POINTS);
+        if let Some(m) = &self.burst { m.draw(gl, GL::POINTS); }
 
         gl.depth_mask(true);
         gl.disable(GL::BLEND);
@@ -2395,6 +2487,9 @@ impl App {
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.q_a.tex));
         u.i("uScene", 0).i("uB1", 1).i("uB2", 2).f("uStrength", 0.50 + 0.14 * self.flare).f("uTime", tt).v2("uRes", res).f("uDpr", dpr);
         gl.draw_arrays(GL::TRIANGLES, 0, 3);
-        gl.active_texture(GL::TEXTURE0);
+        for unit in [GL::TEXTURE2, GL::TEXTURE1, GL::TEXTURE0] {
+            gl.active_texture(unit);
+            gl.bind_texture(GL::TEXTURE_2D, None);
+        }
     }
 }

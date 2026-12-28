@@ -21,19 +21,38 @@ fn shader(gl: &GL, kind: u32, src: &str) -> Result<WebGlShader, String> {
     if gl.get_shader_parameter(&s, GL::COMPILE_STATUS).as_bool().unwrap_or(false) {
         Ok(s)
     } else {
-        Err(gl.get_shader_info_log(&s).unwrap_or_default())
+        let log = gl.get_shader_info_log(&s).unwrap_or_default();
+        gl.delete_shader(Some(&s));
+        Err(log)
     }
 }
 
 pub fn program(gl: &GL, name: &str, vs: &str, fs: &str) -> Result<Prog, String> {
     let v = shader(gl, GL::VERTEX_SHADER, vs).map_err(|e| format!("{name} (vertex): {e}"))?;
-    let f = shader(gl, GL::FRAGMENT_SHADER, fs).map_err(|e| format!("{name} (fragment): {e}"))?;
-    let p = gl.create_program().ok_or_else(|| "create_program failed".to_string())?;
+    let f = match shader(gl, GL::FRAGMENT_SHADER, fs) {
+        Ok(s) => s,
+        Err(e) => {
+            gl.delete_shader(Some(&v));
+            return Err(format!("{name} (fragment): {e}"));
+        }
+    };
+    let Some(p) = gl.create_program() else {
+        gl.delete_shader(Some(&v));
+        gl.delete_shader(Some(&f));
+        return Err("create_program failed".to_string());
+    };
     gl.attach_shader(&p, &v);
     gl.attach_shader(&p, &f);
     gl.link_program(&p);
-    if !gl.get_program_parameter(&p, GL::LINK_STATUS).as_bool().unwrap_or(false) {
-        return Err(format!("{name} (link): {}", gl.get_program_info_log(&p).unwrap_or_default()));
+    let ok = gl.get_program_parameter(&p, GL::LINK_STATUS).as_bool().unwrap_or(false);
+    gl.detach_shader(&p, &v);
+    gl.detach_shader(&p, &f);
+    gl.delete_shader(Some(&v));
+    gl.delete_shader(Some(&f));
+    if !ok {
+        let log = gl.get_program_info_log(&p).unwrap_or_default();
+        gl.delete_program(Some(&p));
+        return Err(format!("{name} (link): {log}"));
     }
     Ok(Prog { p, locs: RefCell::new(HashMap::new()) })
 }
@@ -153,8 +172,8 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(gl: &GL, w: i32, h: i32, hdr: bool) -> Target {
-        let tex = gl.create_texture().expect("texture");
+    pub fn new(gl: &GL, w: i32, h: i32, hdr: bool) -> Result<Target, String> {
+        let tex = gl.create_texture().ok_or_else(|| "create_texture failed".to_string())?;
         gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
         let (ifmt, ty) = if hdr { (GL::RGBA16F, GL::HALF_FLOAT) } else { (GL::RGBA8, GL::UNSIGNED_BYTE) };
         let _ = gl.tex_image_2d_with_i32_and_i32_and_i32_and_format_and_type_and_opt_u8_array(
@@ -169,11 +188,20 @@ impl Target {
             None,
         );
         tex_params(gl, GL::LINEAR);
-        let fb = gl.create_framebuffer().expect("framebuffer");
+        let Some(fb) = gl.create_framebuffer() else {
+            gl.delete_texture(Some(&tex));
+            return Err("create_framebuffer failed".to_string());
+        };
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&fb));
         gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::TEXTURE_2D, Some(&tex), 0);
+        let status = gl.check_framebuffer_status(GL::FRAMEBUFFER);
         gl.bind_framebuffer(GL::FRAMEBUFFER, None);
-        Target { fb, tex, w, h }
+        if status != GL::FRAMEBUFFER_COMPLETE {
+            gl.delete_framebuffer(Some(&fb));
+            gl.delete_texture(Some(&tex));
+            return Err(format!("target framebuffer incomplete: 0x{status:x}"));
+        }
+        Ok(Target { fb, tex, w, h })
     }
     pub fn free(&self, gl: &GL) {
         gl.delete_framebuffer(Some(&self.fb));
@@ -182,18 +210,18 @@ impl Target {
 }
 
 /// Depth that shaders can read and later passes can test against.
-pub fn depth_texture(gl: &GL, w: i32, h: i32) -> WebGlTexture {
-    let tex = gl.create_texture().expect("texture");
+pub fn depth_texture(gl: &GL, w: i32, h: i32) -> Result<WebGlTexture, String> {
+    let tex = gl.create_texture().ok_or_else(|| "create_texture failed".to_string())?;
     gl.bind_texture(GL::TEXTURE_2D, Some(&tex));
     gl.tex_storage_2d(GL::TEXTURE_2D, 1, GL::DEPTH_COMPONENT24, w, h);
     tex_params(gl, GL::NEAREST);
     gl.tex_parameteri(GL::TEXTURE_2D, GL::TEXTURE_MAG_FILTER, GL::NEAREST as i32);
-    tex
+    Ok(tex)
 }
 
 /// A framebuffer over textures that already exist: colour, glow, and maybe depth.
-pub fn framebuffer(gl: &GL, color: &WebGlTexture, glow: &WebGlTexture, depth: Option<&WebGlTexture>) -> WebGlFramebuffer {
-    let fb = gl.create_framebuffer().expect("framebuffer");
+pub fn framebuffer(gl: &GL, color: &WebGlTexture, glow: &WebGlTexture, depth: Option<&WebGlTexture>) -> Result<WebGlFramebuffer, String> {
+    let fb = gl.create_framebuffer().ok_or_else(|| "create_framebuffer failed".to_string())?;
     gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&fb));
     gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::TEXTURE_2D, Some(color), 0);
     gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT1, GL::TEXTURE_2D, Some(glow), 0);
@@ -201,8 +229,13 @@ pub fn framebuffer(gl: &GL, color: &WebGlTexture, glow: &WebGlTexture, depth: Op
         gl.framebuffer_texture_2d(GL::FRAMEBUFFER, GL::DEPTH_ATTACHMENT, GL::TEXTURE_2D, depth, 0);
     }
     gl.draw_buffers(&js_sys::Array::of2(&GL::COLOR_ATTACHMENT0.into(), &GL::COLOR_ATTACHMENT1.into()));
+    let status = gl.check_framebuffer_status(GL::FRAMEBUFFER);
     gl.bind_framebuffer(GL::FRAMEBUFFER, None);
-    fb
+    if status != GL::FRAMEBUFFER_COMPLETE {
+        gl.delete_framebuffer(Some(&fb));
+        return Err(format!("framebuffer incomplete: 0x{status:x}"));
+    }
+    Ok(fb)
 }
 
 /// Multisampled colour + glow + depth buffer the scene is drawn into before resolving.
@@ -215,26 +248,49 @@ pub struct Msaa {
 }
 
 impl Msaa {
-    pub fn new(gl: &GL, w: i32, h: i32, samples: i32, hdr: bool) -> Msaa {
-        let fb = gl.create_framebuffer().expect("framebuffer");
+    pub fn new(gl: &GL, w: i32, h: i32, samples: i32, hdr: bool) -> Result<Msaa, String> {
+        let fb = gl.create_framebuffer().ok_or_else(|| "create_framebuffer failed".to_string())?;
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&fb));
-        let color = gl.create_renderbuffer().expect("renderbuffer");
+        let Some(color) = gl.create_renderbuffer() else {
+            gl.bind_framebuffer(GL::FRAMEBUFFER, None);
+            gl.delete_framebuffer(Some(&fb));
+            return Err("create_renderbuffer failed".to_string());
+        };
         gl.bind_renderbuffer(GL::RENDERBUFFER, Some(&color));
         let fmt = if hdr { GL::RGBA16F } else { GL::RGBA8 };
         gl.renderbuffer_storage_multisample(GL::RENDERBUFFER, samples, fmt, w, h);
         gl.framebuffer_renderbuffer(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT0, GL::RENDERBUFFER, Some(&color));
-        let glow = gl.create_renderbuffer().expect("renderbuffer");
+        let Some(glow) = gl.create_renderbuffer() else {
+            gl.bind_framebuffer(GL::FRAMEBUFFER, None);
+            gl.delete_framebuffer(Some(&fb));
+            gl.delete_renderbuffer(Some(&color));
+            return Err("create_renderbuffer failed".to_string());
+        };
         gl.bind_renderbuffer(GL::RENDERBUFFER, Some(&glow));
         gl.renderbuffer_storage_multisample(GL::RENDERBUFFER, samples, GL::RGBA8, w, h);
         gl.framebuffer_renderbuffer(GL::FRAMEBUFFER, GL::COLOR_ATTACHMENT1, GL::RENDERBUFFER, Some(&glow));
         let bufs = js_sys::Array::of2(&GL::COLOR_ATTACHMENT0.into(), &GL::COLOR_ATTACHMENT1.into());
         gl.draw_buffers(&bufs);
-        let depth = gl.create_renderbuffer().expect("renderbuffer");
+        let Some(depth) = gl.create_renderbuffer() else {
+            gl.bind_framebuffer(GL::FRAMEBUFFER, None);
+            gl.delete_framebuffer(Some(&fb));
+            gl.delete_renderbuffer(Some(&color));
+            gl.delete_renderbuffer(Some(&glow));
+            return Err("create_renderbuffer failed".to_string());
+        };
         gl.bind_renderbuffer(GL::RENDERBUFFER, Some(&depth));
         gl.renderbuffer_storage_multisample(GL::RENDERBUFFER, samples, GL::DEPTH_COMPONENT24, w, h);
         gl.framebuffer_renderbuffer(GL::FRAMEBUFFER, GL::DEPTH_ATTACHMENT, GL::RENDERBUFFER, Some(&depth));
+        let status = gl.check_framebuffer_status(GL::FRAMEBUFFER);
         gl.bind_framebuffer(GL::FRAMEBUFFER, None);
-        Msaa { fb, color, glow, depth }
+        if status != GL::FRAMEBUFFER_COMPLETE {
+            gl.delete_framebuffer(Some(&fb));
+            gl.delete_renderbuffer(Some(&color));
+            gl.delete_renderbuffer(Some(&glow));
+            gl.delete_renderbuffer(Some(&depth));
+            return Err(format!("msaa framebuffer incomplete: 0x{status:x}"));
+        }
+        Ok(Msaa { fb, color, glow, depth })
     }
     pub fn free(&self, gl: &GL) {
         gl.delete_framebuffer(Some(&self.fb));

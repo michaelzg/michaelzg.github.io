@@ -579,10 +579,32 @@ button.liw-legend-item:focus-visible {
 }
 
 .liw-box.liw-now {
+  --liw-now-glow-rgb: 210, 105, 30;
+  --liw-now-glow-blur: 12px;
+  --liw-now-glow-alpha: 0.4;
   border-color: var(--color-accent, #d2691e) !important;
-  box-shadow: 0 0 0 2px var(--color-accent, #d2691e), 0 0 12px rgba(210, 105, 30, 0.4);
+  box-shadow:
+    0 0 0 2px var(--color-accent, #d2691e),
+    0 0 var(--liw-now-glow-blur) rgba(var(--liw-now-glow-rgb), var(--liw-now-glow-alpha));
   z-index: 5;
   font-weight: 700;
+}
+
+.liw-box.liw-now.liw-now-pulse {
+  animation: liw-now-pulse 1.1s ease 0.35s both;
+}
+
+@keyframes liw-now-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 2px var(--color-accent, #d2691e),
+      0 0 var(--liw-now-glow-blur) rgba(var(--liw-now-glow-rgb), var(--liw-now-glow-alpha));
+  }
+  45% {
+    box-shadow:
+      0 0 0 4px var(--color-accent, #d2691e),
+      0 0 20px rgba(var(--liw-now-glow-rgb), 0.65);
+  }
 }
 
 /* ========================================
@@ -948,8 +970,10 @@ html.dark .liw-box::before {
 }
 
 html.dark .liw-box.liw-now {
+  --liw-now-glow-rgb: 232, 133, 58;
+  --liw-now-glow-blur: 16px;
+  --liw-now-glow-alpha: 0.45;
   border-color: var(--color-accent) !important;
-  box-shadow: 0 0 0 2px var(--color-accent), 0 0 16px rgba(232, 133, 58, 0.45) !important;
 }
 
 html.dark .liw-box.liw-future {
@@ -1109,6 +1133,12 @@ html.dark .liw-decade-collapsed:focus-visible {
     transform: translateY(0) scale(1);
   }
 
+  @media (hover: hover) and (pointer: fine) {
+    .liw-box:hover .liw-tip {
+      transform: translateY(0) scale(1);
+    }
+  }
+
   .liw-header {
     margin-bottom: 0.75rem;
     padding-top: 0;
@@ -1172,7 +1202,8 @@ html.dark .liw-decade-collapsed:focus-visible {
   .liw-decade-collapsed,
   .liw-decade-collapsed::after,
   .liw-decade-wrapper[data-collapsed="false"] .liw-decade,
-  .liw-expand-arrow {
+  .liw-expand-arrow,
+  .liw-box.liw-now.liw-now-pulse {
     animation: none !important;
   }
 
@@ -1232,6 +1263,12 @@ html.dark .liw-decade-collapsed:focus-visible {
     .liw-box:focus .liw-tip,
     .liw-box:focus-visible .liw-tip {
       transform: none;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .liw-box:hover .liw-tip {
+        transform: none;
+      }
     }
   }
 }

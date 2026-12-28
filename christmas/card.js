@@ -55,6 +55,7 @@ async function start() {
   }
 
   function resize() {
+    if (!stage.clientWidth || !stage.clientHeight) return;
     // Expand the sky and foreground on tall screens, keeping the sprites square.
     const ratio = stage.clientWidth / stage.clientHeight;
     const width = Math.round(216 * ratio + Math.max(0, 1.48 - ratio) * 96);
@@ -69,7 +70,9 @@ async function start() {
     lastTime = performance.now();
     if (paused && openedAt !== null) openedAt = lastTime - settled;
     motion.classList.toggle('active', !paused);
-    motion.ariaLabel = motion.title = paused ? 'Play animation' : 'Pause animation';
+    const motionLabel = paused ? 'Play animation' : 'Pause animation';
+    motion.setAttribute('aria-label', motionLabel);
+    motion.title = motionLabel;
     draw();
   }
 
@@ -105,12 +108,15 @@ async function start() {
   });
   music.addEventListener('click', async () => {
     const enabled = music.classList.toggle('active');
-    music.ariaLabel = music.title = enabled ? 'Mute music' : 'Play music';
+    const musicLabel = enabled ? 'Mute music' : 'Play music';
+    music.setAttribute('aria-label', musicLabel);
+    music.title = musicLabel;
     try {
       await setMusic(enabled);
     } catch {
       music.classList.remove('active');
-      music.ariaLabel = music.title = 'Music unavailable';
+      music.setAttribute('aria-label', 'Music unavailable');
+      music.title = 'Music unavailable';
     }
   });
   window.addEventListener('resize', resize);

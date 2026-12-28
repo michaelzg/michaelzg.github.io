@@ -80,7 +80,7 @@
   // Keycaps lead: they open with an ASCII digit, which Extended_Pictographic does
   // not cover, so a label like "0\uFE0F\u20E3 NetZero" would keep its 0 in the
   // callout text and fall back to the generic diamond on the week box.
-  var emojiPattern = /(?:[0-9#*]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
+  var emojiPattern = /(?:[0-9#*]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\p{Emoji_Modifier}|\uFE0F|\u200D\p{Extended_Pictographic})*)/gu;
   var currentWeekIdx = Math.floor((NOW - BIRTH) / MS_PER_WEEK);
   var defaultExpandedDecade = Math.max(0, Math.min(
     totalDecades - 1,
@@ -542,13 +542,10 @@
     return isExpanded ? 'Collapse <span class="liw-expand-arrow">\u2191</span>' : 'Expand <span class="liw-expand-arrow">\u2193</span>';
   }
 
-  function createCollapsedCard(decade, events, decadeColors) {
+  function createCollapsedCard(decade, events, eventCount, decadeColors) {
     var decadeId = 'liw-decade-' + decade;
     var decadeStartYear = BIRTH.getFullYear() + decade * 10;
     var isDefaultExpanded = decade === defaultExpandedDecade;
-    var eventCount = events.filter(function(eventItem) {
-      return !eventItem.isBirthday;
-    }).length;
 
     var wrapper = el('div', 'liw-decade-wrapper');
     wrapper.setAttribute('data-collapsed', isDefaultExpanded ? 'false' : 'true');
@@ -802,14 +799,16 @@
     decadeElement.setAttribute('data-rendered', 'true');
   }
 
+  var eventCountByDecade = [];
   var labelsSeenByDecade = [];
   for (var decadeIndex = 0; decadeIndex < totalDecades; decadeIndex += 1) {
     eventsByDecade[decadeIndex] = [];
+    eventCountByDecade[decadeIndex] = 0;
     labelsSeenByDecade[decadeIndex] = new Set();
   }
 
   // Summary list behind each collapsed card: chronological, deduplicated by
-  // label, and carrying at most the decade's opening birthday.
+  // label for emoji previews, while counting every non-birthday milestone.
   Object.keys(eventsByWeek).map(Number).filter(function(weekIndex) {
     return weekIndex >= 0 && weekIndex < totalWeeks;
   }).sort(function(firstWeek, secondWeek) {
@@ -820,6 +819,9 @@
     var labelsSeen = labelsSeenByDecade[decadeIndex];
 
     eventsByWeek[weekIndex].forEach(function(eventItem) {
+      if (!eventItem.isBirthday) {
+        eventCountByDecade[decadeIndex] += 1;
+      }
       if (eventItem.isBirthday && decadeEvents.length > 0) {
         return;
       }
@@ -835,7 +837,7 @@
 
   var gridFragment = document.createDocumentFragment();
   for (var decade = 0; decade < totalDecades; decade += 1) {
-    var decadeWrapper = createCollapsedCard(decade, eventsByDecade[decade], decadePalette(decade));
+    var decadeWrapper = createCollapsedCard(decade, eventsByDecade[decade], eventCountByDecade[decade], decadePalette(decade));
     var decadeElement = el('div', 'liw-decade');
     decadeElement.id = decadeWrapper.dataset.controls;
     decadeElement.setAttribute('data-rendered', 'false');
@@ -884,7 +886,6 @@
   }, { passive: true });
 
   if (legend) {
-    var legendTop = legend.offsetTop;
     var legendResizeFrame = null;
     var updateStickyOffset = function() {
       legendResizeFrame = null;
@@ -901,9 +902,25 @@
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(scheduleStickyOffsetUpdate);
     }
-    window.addEventListener('scroll', function() {
-      legend.classList.toggle('liw-legend-sticky', window.scrollY > legendTop);
-    }, { passive: true });
+
+    var sentinel = document.createElement('div');
+    sentinel.setAttribute('aria-hidden', 'true');
+    sentinel.style.cssText = 'height:1px;margin-bottom:-1px;pointer-events:none;';
+    legend.parentNode.insertBefore(sentinel, legend);
+    if ('IntersectionObserver' in window) {
+      var stickyObserver = new IntersectionObserver(function(entries) {
+        var entry = entries[0];
+        if (!entry) {
+          return;
+        }
+        legend.classList.toggle('liw-legend-sticky', !entry.isIntersecting && entry.boundingClientRect.top <= 0);
+      }, { threshold: 0 });
+      stickyObserver.observe(sentinel);
+    } else {
+      window.addEventListener('scroll', function() {
+        legend.classList.toggle('liw-legend-sticky', sentinel.getBoundingClientRect().top < 0);
+      }, { passive: true });
+    }
 
     legend.querySelectorAll('.liw-legend-item[data-decade]').forEach(function(chip) {
       chip.addEventListener('click', function() {
@@ -913,6 +930,7 @@
   }
 
   var goNowButton = document.getElementById('go-now');
+  var goNowTimer = null;
 
   markActiveDecade();
 
@@ -923,8 +941,6 @@
         return;
       }
 
-      var accent = getComputedStyle(root).getPropertyValue('--color-accent').trim() || '#D2691E';
-      var accentRgb = root.classList.contains('dark') ? '232, 133, 58' : '210, 105, 30';
       var start = 0;
 
       if (currentDecadeWrapper.getAttribute('data-collapsed') === 'true') {
@@ -932,23 +948,20 @@
         start = 500; // let the decade finish opening before chasing the box
       }
 
-      function glow(spread, blur, alpha) {
-        var nowBox = currentWeekBox();
-        if (nowBox) {
-          nowBox.style.boxShadow = '0 0 0 ' + spread + 'px ' + accent + ', 0 0 ' + blur + 'px rgba(' + accentRgb + ', ' + alpha + ')';
-        }
-      }
-
-      setTimeout(function() {
+      clearTimeout(goNowTimer);
+      goNowTimer = setTimeout(function() {
         var nowBox = currentWeekBox();
         if (!nowBox) {
           return;
         }
         scrollIntoView(nowBox, 'center');
-        nowBox.style.transition = 'box-shadow 0.3s ease';
+        nowBox.classList.remove('liw-now-pulse');
+        void nowBox.offsetWidth;
+        nowBox.classList.add('liw-now-pulse');
+        nowBox.addEventListener('animationend', function() {
+          nowBox.classList.remove('liw-now-pulse');
+        }, { once: true });
       }, start);
-      setTimeout(function() { glow(4, 20, 0.6); }, start + 500);
-      setTimeout(function() { glow(2, 12, 0.4); }, start + 1100);
     });
   }
 })();

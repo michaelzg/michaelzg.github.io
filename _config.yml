@@ -37,4 +37,7 @@ exclude:
   - Gemfile.lock
   - Makefile
   - README.md
+  - projects/baconeggs/README.md
+  - projects/wind/README.md
+  - christmas/README.md
   - scripts

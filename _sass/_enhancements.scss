@@ -1495,12 +1495,13 @@ html.dark .h3-simple {
   --panel-text-muted: #b6c7d9;
 }
 
+html.dark .h3-control-link,
 html.dark .h3-control-link--action {
   background: rgba(26, 32, 38, 0.95);
 }
 
-html.dark .h3-control-link {
-  background: rgba(26, 32, 38, 0.95);
+html.dark .h3-control-link:hover {
+  background: rgba(43, 54, 66, 0.95);
 }
 
 html.dark .h3-zoom-meter__track {

@@ -3,7 +3,7 @@
 {% include head.html %}
 <body class="{{ page.body_class }}">
   <a class="skip-link" href="#content">Skip to content</a>
-  <div class="site-wrap">
+  <div class="site-wrap{% if page.site_wrap_class %} {{ page.site_wrap_class }}{% endif %}">
     {% include header.html %}
 
     <main class="post p2 p-responsive wrap" id="content">

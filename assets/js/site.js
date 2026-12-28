@@ -62,7 +62,7 @@
     var progressBar = document.createElement('div');
     progressBar.className = 'reading-progress__bar';
     progressTrack.appendChild(progressBar);
-    root.appendChild(progressTrack);
+    document.body.appendChild(progressTrack);
 
     function updateReadingProgress() {
       // Distance the article's top has travelled above the viewport, over how
@@ -86,7 +86,7 @@
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Toggle dark mode');
     btn.innerHTML = '<span class="toggle-icon" id="global-toggle-icon"></span><span id="global-toggle-label"></span>';
-    root.appendChild(btn);
+    document.body.appendChild(btn);
 
     // head.html already resolved override, OS setting and time of day before
     // first paint; read that decision back instead of duplicating the rule here.

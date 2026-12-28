@@ -59,13 +59,22 @@ function syncPlayback() {
   if (audio) return playing && !document.hidden ? audio.resume() : audio.suspend();
 }
 
-document.addEventListener('visibilitychange', syncPlayback);
+document.addEventListener('visibilitychange', () => {
+  const result = syncPlayback();
+  if (result && typeof result.catch === 'function') result.catch(() => {});
+});
 
 export async function setMusic(enabled) {
   if (enabled && !audio) {
     audio = new AudioContext();
     playLoop(audio);
   }
+  const prev = playing;
   playing = enabled;
-  await syncPlayback();
+  try {
+    await syncPlayback();
+  } catch (err) {
+    playing = prev;
+    throw err;
+  }
 }

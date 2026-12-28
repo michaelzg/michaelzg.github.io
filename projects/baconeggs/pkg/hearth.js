@@ -360,6 +360,10 @@ function __wbg_get_imports() {
         const ret = arg0.buffer;
         return ret;
     };
+    imports.wbg.__wbg_checkFramebufferStatus_6c0515b61b4291d5 = function(arg0, arg1) {
+        const ret = arg0.checkFramebufferStatus(arg1 >>> 0);
+        return ret;
+    };
     imports.wbg.__wbg_clearBufferfv_65ea413f7f2554a2 = function(arg0, arg1, arg2, arg3, arg4) {
         arg0.clearBufferfv(arg1 >>> 0, arg2, getArrayF32FromWasm0(arg3, arg4));
     };
@@ -403,8 +407,14 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_deleteFramebuffer_66853fb7101488cb = function(arg0, arg1) {
         arg0.deleteFramebuffer(arg1);
     };
+    imports.wbg.__wbg_deleteProgram_71a133c6d053e272 = function(arg0, arg1) {
+        arg0.deleteProgram(arg1);
+    };
     imports.wbg.__wbg_deleteRenderbuffer_59f4369653485031 = function(arg0, arg1) {
         arg0.deleteRenderbuffer(arg1);
+    };
+    imports.wbg.__wbg_deleteShader_8d42f169deda58ac = function(arg0, arg1) {
+        arg0.deleteShader(arg1);
     };
     imports.wbg.__wbg_deleteTexture_bb82c9fec34372ba = function(arg0, arg1) {
         arg0.deleteTexture(arg1);
@@ -414,6 +424,9 @@ function __wbg_get_imports() {
     };
     imports.wbg.__wbg_depthMask_76688a8638b2f321 = function(arg0, arg1) {
         arg0.depthMask(arg1 !== 0);
+    };
+    imports.wbg.__wbg_detachShader_cd3ab294e635ff90 = function(arg0, arg1, arg2) {
+        arg0.detachShader(arg1, arg2);
     };
     imports.wbg.__wbg_disable_2702df5b5da5dd21 = function(arg0, arg1) {
         arg0.disable(arg1 >>> 0);
@@ -488,6 +501,10 @@ function __wbg_get_imports() {
             result = false;
         }
         const ret = result;
+        return ret;
+    };
+    imports.wbg.__wbg_isContextLost_568448d44345f919 = function(arg0) {
+        const ret = arg0.isContextLost();
         return ret;
     };
     imports.wbg.__wbg_length_3b4f022188ae8db6 = function(arg0) {
