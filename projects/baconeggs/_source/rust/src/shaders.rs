@@ -1265,6 +1265,8 @@ void main(){
     a += exp(-d*d*(d*side > 0.0 ? 2.2 : 0.55))*(0.55 + 0.45*n)*(1.0 - 0.25*fi);   // one edge crisp, one feathered
   }
   a *= smoothstep(0.02, 0.20, y)*(1.0 - smoothstep(0.45, 0.95, y));
+  // a wide swing thins away before the side of the quad can cut it
+  a *= 1.0 - smoothstep(0.30, 0.49, abs(vUv.x - 0.5));
   // warm where the fire lights it from below, moonlit above
   vec3 c = mix(s2l(vec3(1.0, 0.80, 0.62)), s2l(vec3(0.72, 0.74, 0.90)), smoothstep(0.10, 0.60, y));
   o = vec4(c, clamp(a, 0.0, 1.0)*uOpacity);
