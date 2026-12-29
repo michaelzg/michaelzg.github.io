@@ -288,7 +288,6 @@ export function setupSound(app) {
     enabled = on;
     toggle.setAttribute('aria-pressed', on);
     toggle.title = on ? 'Mute sound' : 'Turn sound on';
-    settings.hidden = !on;
     notice.textContent = '';
     if (!on) {
       expand(false);
@@ -301,7 +300,7 @@ export function setupSound(app) {
     const key = 'hearth.volume.' + id;
     try { slider.value = localStorage.getItem(key) ?? slider.value; } catch {}
     slider.addEventListener('input', () => {
-      mixer.setLevel(id, slider.valueAsNumber);
+      mixer?.setLevel(id, slider.valueAsNumber);
       try { localStorage.setItem(key, slider.value); } catch {}
     });
   }
@@ -324,9 +323,11 @@ export function setupSound(app) {
     }
   });
   settings.addEventListener('click', () => expand(mix.hidden));
-  document.addEventListener('pointerdown', event => {
+  function dismissOutside(event) {
     if (!mix.hidden && !panel.contains(event.target)) expand(false);
-  });
+  }
+  document.addEventListener('pointerdown', dismissOutside);
+  document.addEventListener('focusin', dismissOutside);
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !mix.hidden) {
       expand(false);

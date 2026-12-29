@@ -6,7 +6,7 @@
 <title>Bacon and Eggs</title>
 <meta name="description" content="A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Drag to look around; tap to toss the pan.">
 <style>
-  :root { color-scheme: dark; --icon: #f4e3c3; --idle: .42; }
+  :root { color-scheme: dark; --icon: #f4e3c3; --idle: .74; }
   html, body { height: 100%; margin: 0; background: #1a1831; overflow: hidden; }
   body.day { background: #afccac; --icon: #fff8e6; --idle: .78; }
   #stage {
@@ -16,42 +16,45 @@
   }
   #stage.ready { opacity: 1; }
   #stage:active { cursor: grabbing; }
+  #controls {
+    position: fixed; bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right));
+    max-width: max-content; margin-inline: auto; padding: 3px 6px;
+    display: flex; align-items: center; border-radius: 28px;
+    color: var(--icon); font: 14px/1.4 system-ui, sans-serif;
+    background: rgb(22 17 34 / .78); border: 1px solid #ffc27a38;
+    box-shadow: 0 4px 18px #0e0a1c55;
+  }
+  #controls[hidden], #events:not(.ready) { display: none; }
+  #events, #weather, #sound:not([hidden]) { display: flex; min-width: 0; }
+  #events { align-items: center; }
+  #events::after {
+    content: ""; width: 1px; height: 26px; flex: none; margin-inline: 5px; background: #ffc27a4d;
+  }
   /* wordless hint: an orbit glyph that fades once someone drags */
   #hint {
-    position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+    position: absolute; left: 50%; bottom: calc(100% + 8px);
     transform: translateX(-50%); width: 44px; height: 44px; pointer-events: none;
     opacity: 0; transition: opacity .8s ease;
     filter: drop-shadow(0 0 1.5px #0e0a1c);
   }
+  @media (max-height: 480px) { #hint { left: 30px; } }
+  #controls:has([aria-expanded="true"], #notice:not(:empty)) #hint { visibility: hidden; }
   #hint.show { opacity: .85; animation: sway 2.6s ease-in-out infinite; }
   @keyframes sway { 0%,100% { transform: translateX(-50%) rotate(-10deg); } 50% { transform: translateX(-50%) rotate(10deg); } }
 
   /* one small mark for each thing that can happen: faint until it's wanted, ember-lit while it's going on */
-  #events {
-    position: fixed; display: flex; flex-direction: column;
-    right: calc(12px + env(safe-area-inset-right, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-    opacity: 0; visibility: hidden; transition: opacity 1.6s ease, visibility 0s 1.6s;
-  }
-  #events.ready { opacity: 1; visibility: visible; transition-delay: 0s; }
-  @media (max-height: 340px) {
-    #events { display: grid; grid-template-columns: repeat(2, 48px); }
-  }
-  #events button, #sound button, #cloud, #day {
-    width: 48px; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
+  button {
+    width: 48px; min-width: 0; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
     color: var(--icon); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-    opacity: var(--idle); transition: opacity .35s ease, color .6s ease;
+    opacity: var(--idle); transition: opacity .35s ease, color .6s ease, background-color .25s ease;
   }
   button svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
   button:focus-visible { opacity: 1 !important; outline: 2px solid #ffc27a; outline-offset: -3px; }
   button:active svg { transform: scale(.92); }
-  @media (hover: hover) { #events button:hover, #sound button:hover, #cloud:hover, #day:hover { opacity: 1; } }
-  #weather, #day {
-    position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
-    top: calc(12px + env(safe-area-inset-top, 0px)); color: var(--icon);
-    font: 14px/1.4 system-ui, sans-serif;
-  }
+  @media (hover: hover) { button:hover { opacity: 1; background-color: #ffc27a19; } }
   #cloud, #day { padding: 8px; }
-  #day { margin-left: 48px; opacity: .8; }
+  #day { opacity: .8; }
   #day .sun { color: #ffd38a; }
   #day[aria-pressed="false"] .moon, #day[aria-pressed="true"] .sun { display: none; }
   /* Keep the ink legible over the sunlit clearing. */
@@ -59,36 +62,50 @@
   body.day button:focus-visible { box-shadow: inset 0 0 0 4px #232033; }
   #cloud[aria-expanded="true"], #weather[data-mode="rain"] #cloud { opacity: .95; color: #bbddfa; }
   #weather[data-mode="clear"] .drops { opacity: .26; }
-  #forecast {
-    margin: 4px 0 0; padding: 5px 14px; border-radius: 16px; border: 1px solid #b5dfff45;
-    background: rgb(23 22 40 / .95); box-shadow: 0 4px 18px #0e0a1c55;
+  #forecast, #sound-options {
+    position: absolute; bottom: calc(100% + 8px); right: 0; margin: 0;
   }
+  #sound-options {
+    display: flex; flex-direction: column-reverse; gap: 8px;
+    width: min(254px, calc(100vw - 32px)); pointer-events: none;
+  }
+  #forecast, #mix, #notice:not(:empty) {
+    padding: 10px 16px; border-radius: 16px; border: 1px solid #ffc27a45;
+    background: rgb(26 20 36 / .95); box-shadow: 0 4px 18px #0e0a1c55;
+  }
+  #forecast { padding: 5px 14px; border-color: #b5dfff45; white-space: nowrap; }
   #forecast label { display: flex; align-items: center; min-height: 44px; gap: 10px; cursor: pointer; }
   #forecast input { margin: 0; accent-color: #bbddfa; cursor: inherit; }
   #forecast input:checked + span { color: #bbddfa; }
   #forecast input:disabled + span { opacity: .55; }
-  #sound {
-    position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px)); color: #f4e3c3;
-    font: 14px/1.4 system-ui, sans-serif;
-  }
   #sound button { padding: 10px; }
   #sound [aria-pressed="true"], #sound [aria-expanded="true"] { opacity: .9; color: #ffb35c; }
   #listen[aria-pressed="false"] .waves, #listen[aria-pressed="true"] .cross { display: none; }
-  #mix, #notice:not(:empty) {
-    position: absolute; bottom: 56px; left: 0; padding: 10px 16px;
-    background: rgb(26 20 36 / .94); border: 1px solid #ffc27a45; border-radius: 16px;
-    box-shadow: 0 4px 18px #0e0a1c55; width: min(220px, calc(100vw - 114px));
-  }
+  #mix { pointer-events: auto; }
   #mix label { display: grid; grid-template-columns: 5em 1fr; align-items: center; gap: 6px; }
   #mix input { margin: 0; width: 100%; height: 42px; accent-color: #ffb35c; cursor: pointer; }
-  #mix:not([hidden]) + #notice { bottom: 252px; }
-  #notice { pointer-events: none; }
-  @media (max-height: 315px) {
-    #mix input { height: 34px; }
-    #mix:not([hidden]) + #notice { bottom: 218px; }
+  /* Keep the live region available without reserving space for an empty message. */
+  #notice:empty { position: absolute; }
+  #controls:has(#forecast:not([hidden])) #notice { visibility: hidden; }
+  /* Switch to two rows before the ten buttons shrink below 44px each. */
+  @media (max-width: 484px) {
+    #controls { display: grid; justify-items: center; border-radius: 24px; }
+    #events {
+      grid-row: span 2; display: grid; grid-template-columns: repeat(3, 48px);
+      padding-right: 6px; margin-right: 6px; border-right: 1px solid #ffc27a4d;
+    }
+    #events::after { display: none; }
+    #weather { grid-column: 2; }
+    #day { grid-column: 3; }
+    #sound { grid-column: 2 / 4; }
+    #controls:has(#sound[hidden]) :is(#weather, #day) { grid-row: span 2; }
+    #forecast, #sound-options { right: 50%; transform: translateX(50%); }
   }
-  @media (prefers-reduced-motion: reduce) { #sound button, #cloud, #day { transition: none; } }
+  @media (max-height: 340px) {
+    #controls { bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+    button { height: 44px; }
+    #mix input { height: 34px; }
+  }
   #events [data-state="here"] { opacity: .95; color: #ffb35c; cursor: default; }
   #events [data-state="coming"] { opacity: .95; animation: coming 1.5s ease-in-out infinite; }
   @keyframes coming { 50% { opacity: .4; } }
@@ -113,44 +130,18 @@
   }
   @media (prefers-reduced-motion: reduce) {
     #hint.show, .eye, #events [data-state="coming"] { animation: none; }
-    .pupils, .print, .lantern, .pat, .kindling { transition: none; }
+    button, .pupils, .print, .lantern, .pat, .kindling { transition: none; }
   }
 </style>
 </head>
 <body>
 <canvas id="stage" aria-label="A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Drag to look around; tap to toss the pan."></canvas>
+<div id="controls" role="group" aria-label="Campfire controls" hidden>
 <svg id="hint" viewBox="0 0 44 44" fill="none" stroke="#fff3dc" stroke-width="2" stroke-linecap="round" aria-hidden="true">
   <ellipse cx="22" cy="24" rx="17" ry="7"/>
   <path d="M34 17.5l4.5 3.5-5 2.5"/>
   <path d="M22 8c-2.6 3-4 5.2-4 7.4a4 4 0 0 0 8 0c0-2.2-1.4-4.4-4-7.4z" fill="#ff8a2a" stroke="none"/>
 </svg>
-
-<div id="weather" hidden>
-  <button type="button" id="cloud" aria-label="Weather" aria-controls="forecast" aria-expanded="false">
-    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
-      <path d="M10 24a6 6 0 0 1-1-12 9 9 0 0 1 17-1 6.7 6.7 0 1 1 4 13Z" fill="currentColor" fill-opacity=".22"/>
-      <path d="M10 12q2-1 4 .4M25 14q1-2.5 4-3"/>
-      <path class="drops" d="M13 28l-2 4m11-4-3.6 7M30 28l-2 4" stroke-width="2.8"/>
-    </svg>
-  </button>
-  <fieldset id="forecast" aria-label="Weather preference" hidden>
-    <label><input type="radio" name="weather" value="clear"><span>Clear</span></label>
-    <label><input type="radio" name="weather" value="automatic"><span>Automatic</span></label>
-    <label><input type="radio" name="weather" value="rain"><span>Continuous Rain</span></label>
-  </fieldset>
-</div>
-<button type="button" id="day" aria-label="Day mode" aria-pressed="false" hidden>
-  <svg viewBox="0 0 40 40" fill="currentColor" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <g class="sun">
-      <circle cx="20" cy="20" r="8" fill-opacity=".32"/>
-      <path d="M20 3v4m0 26v4M3 20h4m26 0h4M8 8l3 3m18 18 3 3M8 32l3-3m18-18 3-3"/>
-    </g>
-    <g class="moon">
-      <path d="M17 5A15.5 15.5 0 1 0 35 24 13 13 0 0 1 17 5Z" fill-opacity=".32"/>
-      <path d="M29 5q0 6-5 7 5 1 5 7 0-6 5-7-5-1-5-7Z" stroke-width="1"/>
-    </g>
-  </svg>
-</button>
 
 <!-- in the order of guest.rs -->
 <div id="events" role="group" aria-label="Make something happen">
@@ -226,6 +217,33 @@
   </button>
 </div>
 
+<div id="weather">
+  <button type="button" id="cloud" aria-label="Weather" aria-controls="forecast" aria-expanded="false">
+    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+      <path d="M10 24a6 6 0 0 1-1-12 9 9 0 0 1 17-1 6.7 6.7 0 1 1 4 13Z" fill="currentColor" fill-opacity=".22"/>
+      <path d="M10 12q2-1 4 .4M25 14q1-2.5 4-3"/>
+      <path class="drops" d="M13 28l-2 4m11-4-3.6 7M30 28l-2 4" stroke-width="2.8"/>
+    </svg>
+  </button>
+  <fieldset id="forecast" aria-label="Weather preference" hidden>
+    <label><input type="radio" name="weather" value="clear"><span>Clear</span></label>
+    <label><input type="radio" name="weather" value="automatic"><span>Automatic</span></label>
+    <label><input type="radio" name="weather" value="rain"><span>Continuous Rain</span></label>
+  </fieldset>
+</div>
+<button type="button" id="day" aria-label="Day mode" aria-pressed="false" hidden>
+  <svg viewBox="0 0 40 40" fill="currentColor" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <g class="sun">
+      <circle cx="20" cy="20" r="8" fill-opacity=".32"/>
+      <path d="M20 3v4m0 26v4M3 20h4m26 0h4M8 8l3 3m18 18 3 3M8 32l3-3m18-18 3-3"/>
+    </g>
+    <g class="moon">
+      <path d="M17 5A15.5 15.5 0 1 0 35 24 13 13 0 0 1 17 5Z" fill-opacity=".32"/>
+      <path d="M29 5q0 6-5 7 5 1 5 7 0-6 5-7-5-1-5-7Z" stroke-width="1"/>
+    </g>
+  </svg>
+</button>
+
 <div id="sound" role="group" aria-label="Sound" hidden>
   <button type="button" id="listen" aria-label="Sound" aria-pressed="false" title="Turn sound on">
     <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -234,18 +252,21 @@
       <path class="cross" d="M21 13l7 7m0-7-7 7"/>
     </svg>
   </button>
-  <button type="button" id="settings" aria-label="Sound settings" aria-controls="mix" aria-expanded="false" title="Sound settings" hidden>
+  <button type="button" id="settings" aria-label="Sound settings" aria-controls="mix" aria-expanded="false" title="Sound settings">
     <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
       <path d="M4 10h4m6 0h14M4 22h14m6 0h4"/><circle cx="11" cy="10" r="3"/><circle cx="21" cy="22" r="3"/>
     </svg>
   </button>
-  <div id="mix" hidden>
-    <label>Music <input type="range" id="music" value="52"></label>
-    <label>Campfire <input type="range" id="camp" value="46"></label>
-    <label>Rain <input type="range" id="rainVolume" value="60"></label>
-    <label>Action <input type="range" id="action" value="50"></label>
+  <div id="sound-options">
+    <div id="mix" hidden>
+      <label>Music <input type="range" id="music" value="52"></label>
+      <label>Campfire <input type="range" id="camp" value="46"></label>
+      <label>Rain <input type="range" id="rainVolume" value="60"></label>
+      <label>Action <input type="range" id="action" value="50"></label>
+    </div>
+    <span role="status" id="notice"></span>
   </div>
-  <span role="status" id="notice"></span>
+</div>
 </div>
 
 <script type="module">
@@ -329,7 +350,7 @@ try { savedMode = localStorage.getItem(key); } catch {}
 modes[1].disabled = reduced;
 if (reduced) modes[1].labels[0].title = 'Automatic showers pause with reduced motion';
 chooseWeather(modes.find(input => input.value === savedMode && !input.disabled) ?? modes[reduced ? 0 : 1]);
-weather.hidden = false;
+document.getElementById('controls').hidden = false;
 
 function resize() {
   const w = innerWidth, h = innerHeight;
@@ -452,7 +473,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=5').then(({ setupSound }) => { soundFrame = setupSound(app); })
+  import('./sound.js?v=6').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>
