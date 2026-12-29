@@ -1,7 +1,8 @@
 """A camper offering a split log to the little fire.
 
 Run from projects/baconeggs with blender -b --factory-startup --python _source/blender/camper.py
-The basis hand fits over Log1 at 84% scale in log space. Two shape keys unfurl the fingers.
+The basis hand fits over Log1 at 84% scale in log space. Two keys release the log.
+The other pair are a relaxed and a cupped pose in the kneeling camper's wrist space.
 Everything is authored y-up, like campfire.py. The other hand is mirrored in the renderer.
 """
 
@@ -165,8 +166,12 @@ def digit(skin, nails, root, i, pose, opened, directions=None):
         prev = row
 
 
-def hand(pose, *, opened=False, thumb_back=None, index_back=None):
+def hand(pose, *, opened=False, thumb_back=None, index_back=None, warming=False):
     skin, nails = Surface(), Surface()
+    origin, axis, up, front = WRIST, ALONG, UP, FRONT
+    if warming:
+        origin = Vector((0, 0, 0))
+        axis, up, front = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))
     mcp = [Vector(finger[0]) for finger in pose[:4]]
     # The palm has eight spans on each side, plus two on each edge. Three shared webs split
     # its last ring into four separate loops for the fingers, without seams or intersections.
@@ -191,7 +196,7 @@ def hand(pose, *, opened=False, thumb_back=None, index_back=None):
             # Flatten broad faces of the palm progressively from wrist to knuckles.
             u = s * (1 - bend) + max(-1, min(1, ((k if k < 10 else 20 - k) - 5) / 4)) * bend
             h = math.copysign(abs(d) ** (0.92 - 0.6 * bend), d)
-            p = WRIST + ALONG * along + FRONT * (width * u) + UP * (depth * h)
+            p = origin + axis * along + front * (width * u) + up * (depth * h)
             if along < 0:
                 q = max(0.0, min(3.0, 1.5 + u * 2))
                 index = min(2, int(q))
@@ -205,9 +210,10 @@ def hand(pose, *, opened=False, thumb_back=None, index_back=None):
                 if k in (0, 10):
                     rise = 0
                 f = min(1.0, -along / 0.616)
-                base = WRIST + FRONT * (width * u) + UP * (depth * h)
+                base = origin + front * (width * u) + up * (depth * h)
                 p = base.lerp(joint + top * rise, f)
-                p.y += (0.086 if opened else 0.056) * math.sin(f * math.pi)
+                arch = 0.027 if warming else (0.086 if opened else 0.056)
+                p.y += arch * math.sin(f * math.pi)
                 if not opened:
                     p.z -= 0.036 * math.sin(f * math.pi)
             ring.append(skin.point(p, (bend**2 * 0.48, 0.15 if j == 2 else 0)))
@@ -231,6 +237,33 @@ def hand(pose, *, opened=False, thumb_back=None, index_back=None):
     thumb = [rings[j][k] for j, k in [(2, 0), (2, 1), (3, 1), (4, 1), (4, 0), (4, -1), (3, -1), (2, -1)]]
     digit(skin, nails, thumb, 4, pose, opened, thumb_back)
     return skin, nails
+
+
+def warming_hand(rest):
+    """Knuckles follow a shallow arch. Curl the last two fingers first and
+    keep the middle and ring fingers together. Both poses use the same bones."""
+    fingers = []
+    for x, y, z, length, spread, curl in [
+        (-0.690, 0.014, -0.250, 0.680, -0.054, 0.19),
+        (-0.739, 0.037, -0.073, 0.728, -0.012, 0.24),
+        (-0.696, 0.022,  0.098, 0.662,  0.012, 0.26),
+        (-0.613, -0.030, 0.251, 0.531,  0.054, 0.32),
+    ]:
+        joints = [Vector((x, y, z))]
+        for fraction, angle in [(0.45, -0.04), (0.28, curl), (0.18, 1.40 * curl), (0.09, 1.48 * curl)]:
+            angle += rest * (0.18 + angle * 0.88)
+            axis = Vector((-math.cos(angle), -math.sin(angle), spread * (1 - rest * 0.55))).normalized()
+            joints.append(joints[-1] + axis * (length * fraction))
+        fingers.append(joints)
+    # The thumb opposes the fingers, with its pad below the index knuckle.
+    thumb = [(-0.245, -0.025, -0.264), (-0.432, -0.064, -0.392),
+             (-0.639, -0.048, -0.510), (-0.789, -0.010, -0.539), (-0.874, -0.015, -0.532)]
+    fingers.append([(x, y - rest * (x + 0.25) ** 2 * 0.43, z + rest * (x + 0.25) ** 2 * 0.27) for x, y, z in thumb])
+    parts = hand(fingers, warming=True, opened=True, thumb_back=[(0, 0.65, -1)] * 5)
+    # About seven tenths of the elbow-to-wrist length, measured to the middle fingertip.
+    for surface in parts:
+        surface.verts = [v * 0.745 for v in surface.verts]
+    return parts
 
 
 def sleeve():
@@ -311,6 +344,204 @@ def fit_nails(nails, hand):
     nails.update()
 
 
+def kneeling():
+    """Seated on the heels. Legs and coat share the hip pivot. The sleeves
+    point along +x from wrist to elbow and from elbow to shoulder."""
+    from camper_head import head
+
+    def loft(surface, rows, along_x=False, segments=32, wrinkle=0.0):
+        prev = None
+        for x, y, z, r, width in rows:
+            ring = []
+            for i in range(segments):
+                a = i * TAU / segments
+                t = x if along_x else y
+                w = wrinkle * (math.sin(a * 3 + t * 4) + 0.61 * math.cos(a * 5 - t * 6))
+                d = (r + w) * math.cos(a)
+                p = (x, y + d) if along_x else (x + d, y)
+                ring.append(surface.point((*p, z + (width + w) * math.sin(a)), (i / segments, t)))
+            if prev:
+                surface.bridge(prev, ring)
+            else:
+                surface.faces.append(tuple(ring))
+            prev = ring
+        surface.faces.append(tuple(prev))
+
+    def sweep(surface, rows, sample, segments=40):
+        """Join closed sections of a garment, including both end caps."""
+        prev = None
+        for row in rows:
+            ring = [surface.point(*sample(row, TAU * i / segments)) for i in range(segments)]
+            if prev:
+                surface.bridge(prev, ring)
+            else:
+                surface.faces.append(tuple(ring))
+            prev = ring
+        surface.faces.append(tuple(prev))
+
+    # Shape the whole sleeve first. The quilting only draws the fabric
+    # in a little at the stitch lines. The inside elbow bunches more.
+    def sleeve_point(t, radius, a, upper):
+        c, s = math.cos(a), math.sin(a)
+        elbow = t if upper else 1.48 - t
+        ease = smooth(-0.20, 0.24, elbow) * smooth(1.88 if upper else 1.22, 1.04, elbow)
+        t += ease * (0.070 * c + 0.044 * math.sin(2*a - 1.5*elbow))
+        crease = math.exp(-((elbow - 0.34) / 0.30)**2)
+        radius += ease * (0.007 * math.cos(3*a + elbow) + 0.005 * math.sin(5*a - 3*elbow))
+        radius += 0.013 * crease * math.sin(3*a - 10*elbow)
+        return (t, radius * c, (radius + 0.016) * s)
+
+    forearm, upper = Surface(), Surface()
+    sweep(forearm, [
+        (0.242, 0.151), (0.249, 0.187), (0.269, 0.218), (0.304, 0.234),
+        (0.350, 0.241), (0.368, 0.234), (0.391, 0.244), (0.45, 0.257),
+        (0.59, 0.273), (0.74, 0.282), (0.80, 0.276), (0.83, 0.259),
+        (0.85, 0.274), (0.92, 0.292), (1.07, 0.302), (1.16, 0.298),
+        (1.21, 0.279), (1.24, 0.294), (1.32, 0.308), (1.45, 0.306),
+        (1.55, 0.295), (1.64, 0.258), (1.71, 0.190), (1.76, 0.080),
+    ], lambda row, a: (sleeve_point(*row, a, False), (a / TAU, row[0])))
+    forearm.build("Forearm")
+    sweep(upper, [
+        (-0.284, 0.052), (-0.263, 0.131), (-0.200, 0.214), (-0.109, 0.271),
+        (0, 0.294), (0.14, 0.301), (0.26, 0.296), (0.32, 0.281),
+        (0.36, 0.269), (0.40, 0.287), (0.52, 0.307), (0.67, 0.311),
+        (0.77, 0.304), (0.82, 0.289), (0.845, 0.298), (0.90, 0.316),
+        (1.00, 0.320), (1.20, 0.328), (1.40, 0.336), (1.48, 0.332),
+        (1.52, 0.318), (1.56, 0.332), (1.64, 0.340), (1.72, 0.339),
+        (1.80, 0.320), (1.89, 0.272), (1.96, 0.198), (2.00, 0.108), (2.01, 0.048),
+    ], lambda row, a: (sleeve_point(*row, a, True), (a / TAU, row[0])))
+
+    # A raised compass badge, stitched around the curve of the upper arm.
+    # The disk uses its own UV island with the shoulder at twelve o'clock.
+    def badge(row, angle):
+        r, lift = row
+        x, y = r * math.cos(angle), r * math.sin(angle)
+        t = 1.20 + 0.172 * x
+        p = sleeve_point(t, 0.328 + 0.040 * (t - 1.20) + lift, 1.01 + 0.50 * y, True)
+        return p, (3 + x, y)
+
+    sweep(upper, [(0.98, -0.012), (1, 0.006), (0.93, 0.019), (0.79, 0.016),
+                  (0.60, 0.016), (0.32, 0.018), (0.08, 0.019)], badge, 32)
+    upper.build("Upper")
+
+    # Flare over the hips, take in the sides, then ease across the
+    # shoulders. The quilt lines dip toward the fastening at the front.
+    coat, zipper, scarf = Surface(), Surface(), Surface()
+    panels = [
+        (-0.29, 0.56, 0.80), (-0.27, 0.64, 0.92), (-0.22, 0.68, 0.98),
+        (-0.12, 0.69, 1.00), (-0.08, 0.68, 0.98), (-0.055, 0.665, 0.951),
+        (0.02, 0.69, 0.975), (0.14, 0.68, 0.96), (0.29, 0.65, 0.915),
+        (0.35, 0.62, 0.87), (0.38, 0.605, 0.85), (0.43, 0.62, 0.854),
+        (0.55, 0.61, 0.82), (0.70, 0.58, 0.785), (0.80, 0.552, 0.753),
+        (0.84, 0.54, 0.735), (0.90, 0.563, 0.75), (1.06, 0.594, 0.78),
+        (1.22, 0.612, 0.826), (1.29, 0.611, 0.835), (1.33, 0.595, 0.826),
+        (1.37, 0.625, 0.856), (1.46, 0.662, 0.885), (1.61, 0.682, 0.913),
+        (1.72, 0.665, 0.924), (1.78, 0.635, 0.921), (1.82, 0.616, 0.91),
+        (1.86, 0.628, 0.936), (2.01, 0.595, 0.967), (2.13, 0.557, 0.985),
+        (2.22, 0.498, 0.935), (2.29, 0.431, 0.831), (2.37, 0.377, 0.66),
+        (2.41, 0.305, 0.460),
+    ]
+
+    def jacket(row, a):
+        y, depth, width = row
+        c, s = math.cos(a), math.sin(a)
+        ease = smooth(-0.05, 0.56, y) * smooth(2.35, 1.83, y)
+        tuck = math.exp(-((abs(s) - 0.72 + 0.065 * ease) / 0.063)**2)
+        fold = 0.009 * math.cos(4*a - 3*y) + 0.006 * math.sin(6*a + 5*y)
+        fold -= 0.022 * tuck
+        h = y + ease * (0.127 * s*s + 0.035 * c) + 0.022 * math.sin(2*a + 1.6*y)
+        x = (depth + fold) * c - 0.044 * math.exp(-((y - 1.61) / 0.47)**2)
+        return (x, h, (width + fold) * s), (a / TAU, y)
+
+    sweep(coat, panels, jacket, 56)
+    coat.build("Coat")
+    # Track the changing depth of the shell so the zipper sits flush.
+    front = [jacket(row, math.pi)[0] for row in panels[3:-3]]
+    loft(zipper, [(x - 0.005, y, 0, 0.019, 0.029) for x, y, _ in front], segments=10)
+    loft(zipper, [(-0.755, 1.52, 0, 0.02, 0.045), (-0.755, 1.56, 0, 0.032, 0.054),
+                  (-0.72, 1.72, 0, 0.025, 0.027), (-0.69, 1.76, 0, 0.036, 0.045)], segments=12)
+
+    # The cowl gathers beneath the chin and rises at the nape. Let
+    # successive folds lean across one another toward the near shoulder.
+    def wrap(row, a):
+        h, r, tilt = row
+        c, s = math.cos(a), math.sin(a)
+        r += 0.021 * math.sin(3*a + 3*h) + 0.009 * math.cos(6*a - 2*h)
+        y = h + tilt * s + 0.128 * c - 0.070 * c*c + 0.022 * math.sin(2*a + h)
+        return (-0.10 + r*c, y, 1.10*r*s), (a / TAU, h)
+
+    sweep(scarf, [
+        (2.15, 0.42, 0.12), (2.18, 0.57, 0.12), (2.23, 0.673, 0.12),
+        (2.29, 0.723, 0.116), (2.35, 0.738, 0.10), (2.40, 0.715, 0.075),
+        (2.43, 0.683, 0.054), (2.46, 0.679, 0.032), (2.51, 0.702, -0.006),
+        (2.567, 0.701, -0.046), (2.61, 0.676, -0.068), (2.65, 0.624, -0.091),
+        (2.68, 0.603, -0.098), (2.735, 0.615, -0.105), (2.78, 0.587, -0.092),
+        (2.81, 0.529, -0.085), (2.83, 0.408, -0.078),
+    ], wrap, 48)
+
+    # The free end falls forward as she leans. Carry the woven border
+    # and short fringe on the same twisted, fluted strip.
+    def drape(t, across, thickness):
+        bend = math.sin(math.pi * t)
+        w = (0.171 + 0.086 * smooth(0, 0.75, t)) * across
+        twist = 0.19 + 0.68 * smooth(0.17, 0.91, t)
+        x = -0.68 - 0.54*t - 0.111*bend + 0.044 * math.sin(2*math.pi*t)
+        x += w * math.sin(twist) + thickness + 0.021 * math.cos(5*across + t)
+        y = 2.24 - 0.839*t - w * 0.29 + 0.038*across*across
+        z = 0.16 + 0.113*bend + w * math.cos(twist) - 0.46*thickness
+        return x, y, z
+
+    def tail(row, a):
+        t, scale = row
+        p = drape(t, scale * math.sin(a), 0.059 * scale * math.cos(a))
+        return p, (a / TAU, t)
+
+    sweep(scarf, [(j / 16, 1) for j in range(16)] + [(0.984, 1), (1, 0.96)], tail, 24)
+    for t, width in [(0.712, 0.026), (0.794, 0.061)]:
+        sweep(zipper, [(t, 0.96), (t + 0.005, 1.045),
+                       (t + width, 1.045), (t + width + 0.005, 0.96)], tail, 24)
+    for i in range(-3, 4):
+        length = 0.107 + 0.018 * math.cos(4*i)
+        loft(scarf, [(*drape(0.977 + t*length, i * (0.254 + 0.018*t), 0), r, r)
+                     for t, r in [(0, 0.024), (0.72, 0.022), (1, 0.014)]], segments=8)
+    zipper.build("Zip")
+    scarf.build("Scarf")
+
+    pants, boots = Surface(), Surface()
+    for side in (-1, 1):
+        # Cloth rounds the kneecap, with a fold where the calf meets the thigh.
+        # The nearer knee sits a little farther back. Floor y = -1.18.
+        rows = [
+            (-2.31, -0.69, 0.07, 0.09), (-2.27, -0.68, 0.21, 0.20), (-2.17, -0.66, 0.35, 0.32),
+            (-2.03, -0.65, 0.46, 0.40), (-1.90, -0.62, 0.51, 0.43), (-1.67, -0.55, 0.53, 0.42),
+            (-1.40, -0.41, 0.49, 0.40), (-1.29, -0.38, 0.51, 0.43), (-1.18, -0.33, 0.45, 0.42),
+            (-0.80, -0.19, 0.49, 0.47), (-0.46, -0.04, 0.51, 0.52), (0, 0, 0.55, 0.53),
+            (0.28, -0.01, 0.48, 0.44), (0.46, -0.04, 0.32, 0.34), (0.54, -0.04, 0.10, 0.11),
+        ]
+        loft(pants, [(x * (1 - 0.038 * side), y, side * (0.50 - 0.11 * x), r, w)
+                     for x, y, r, w in rows], True, 32, 0.013)
+        loft(pants, [(x, y, side * (0.54 - 0.08 * x), r, r * 1.05) for x, y, r in [
+            (-1.99, -0.75, 0.26), (-1.80, -0.79, 0.39), (-1.43, -0.78, 0.41),
+            (-1.03, -0.77, 0.37), (-0.84, -0.74, 0.39), (-0.67, -0.71, 0.32),
+            (-0.56, -0.70, 0.35), (-0.38, -0.69, 0.31), (-0.16, -0.67, 0.26)]], True, 28, 0.013)
+        # Weight on the heels, toes tucked under and a rubber sole at the back.
+        for profile in [
+            [(-0.54, 0.32), (-0.49, 0.36), (-0.42, 0.37), (-0.35, 0.33), (0.13, 0.31)],
+            [(0.03, 0.28), (0.17, 0.35), (0.27, 0.34), (0.42, 0.25), (0.53, 0.09)],
+        ]:
+            loft(boots, [(x, -0.69, side * 0.56, r, r) for x, r in profile], True, 24)
+        loft(boots, [(x, y, side * 0.56, r, w) for x, y, r, w in [
+            (0.35, -1.18, 0.20, 0.19), (0.38, -1.13, 0.30, 0.31), (0.40, -1.02, 0.32, 0.35),
+            (0.42, -0.91, 0.27, 0.34), (0.43, -0.74, 0.29, 0.32), (0.41, -0.40, 0.35, 0.30),
+            (0.43, -0.23, 0.33, 0.31), (0.48, -0.12, 0.28, 0.27), (0.48, -0.07, 0.18, 0.21)]], segments=24)
+        loft(boots, [(0.745, y, side * 0.56, r, w) for y, r, w in [
+            (-1.15, 0.04, 0.21), (-1.07, 0.087, 0.34), (-0.88, 0.088, 0.34),
+            (-0.66, 0.046, 0.27), (-0.53, 0.095, 0.31), (-0.16, 0.102, 0.32), (-0.09, 0.05, 0.22)]], segments=20)
+    pants.build("Trousers")
+    boots.build("Boot")
+    head()
+
+
 def bake(ob, surfaces=None):
     """Bake the same subdivision in all poses and fit the nail plates before export."""
     dep = bpy.context.evaluated_depsgraph_get()
@@ -344,9 +575,11 @@ def bake(ob, surfaces=None):
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     base = None
-    for name, grip, opened, release in zip(("Skin", "Nail"), hand(GRIP), hand(OPEN, opened=True), hand(RELEASE)):
-        base = bake(grip.build(name, Open=opened, Release=release), base)
+    poses = hand(GRIP), hand(OPEN, opened=True), hand(RELEASE), warming_hand(1), warming_hand(0)
+    for name, grip, opened, release, rest, warm in zip(("Skin", "Nail"), *poses):
+        base = bake(grip.build(name, Open=opened, Release=release, Rest=rest, Warm=warm), base)
     sleeve()
+    kneeling()
     bpy.ops.export_scene.gltf(
         filepath=OUT_GLB,
         export_format="GLB",
@@ -355,6 +588,7 @@ def main():
         export_lights=False,
         export_animations=False,
         export_morph=True,
+        export_vertex_color="ACTIVE",
         export_morph_normal=True,
     )
 

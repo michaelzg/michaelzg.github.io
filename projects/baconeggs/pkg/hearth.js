@@ -506,6 +506,9 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_clear_62b9037b892f6988 = function(arg0, arg1) {
         arg0.clear(arg1 >>> 0);
     };
+    imports.wbg.__wbg_colorMask_5e7c60b9c7a57a2e = function(arg0, arg1, arg2, arg3, arg4) {
+        arg0.colorMask(arg1 !== 0, arg2 !== 0, arg3 !== 0, arg4 !== 0);
+    };
     imports.wbg.__wbg_compileShader_0ad770bbdbb9de21 = function(arg0, arg1) {
         arg0.compileShader(arg1);
     };

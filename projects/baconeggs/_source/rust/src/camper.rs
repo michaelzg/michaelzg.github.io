@@ -1,5 +1,5 @@
-//! The hands are modeled at the same scale as the hiker's boots. Only skin and
-//! nails have shape keys. All hand poses share topology, paint, ink and shadows.
+//! The hand poses and facial expressions share shape keys across the colour,
+//! ink and shadow passes.
 
 use web_sys::WebGl2RenderingContext as GL;
 
@@ -33,12 +33,22 @@ pub fn load(gl: &GL, bytes: &[u8], props: &[&str]) -> Result<Vec<Piece>, String>
                 .read_morph_targets()
                 .filter_map(|(p, n, _)| Some((p?.flatten().collect(), n?.flatten().collect())))
                 .collect();
-            // Golden Brown also has a guiding index and a pre-lift grip.
-            let hand_keys = if props.is_empty() { 2 } else { 4 };
-            if part < 2. && keys.len() != hand_keys {
-                return Err(format!("expected {hand_keys} camper hand shapes, found {}", keys.len()));
+            if part < 2. && keys.len() != 4 {
+                return Err(format!("expected four camper hand shapes, found {}", keys.len()));
             }
+            let name = p.material().name().unwrap_or_default();
             let mut attrs = vec![(0, 3, &pos[..]), (1, 3, &nrm[..]), (2, 2, &uv[..])];
+            if matches!(name, "M_Face" | "M_Ink" | "M_Eye") {
+                let expected = if name == "M_Face" { 2 } else { 1 };
+                if keys.len() != expected {
+                    return Err(format!("missing expression on {name}"));
+                }
+            }
+            let colors: Vec<_>;
+            if matches!(name, "M_Face" | "M_Eye" | "M_Hair") {
+                colors = read.read_colors(0).ok_or("missing portrait colours")?.into_rgb_f32().flatten().collect();
+                attrs.push((11, 3, &colors[..]));
+            }
             for (i, (dp, dn)) in keys.iter().enumerate() {
                 attrs.push((3 + 2 * i as u32, 3, dp));
                 attrs.push((4 + 2 * i as u32, 3, dn));

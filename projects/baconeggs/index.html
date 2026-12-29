@@ -250,7 +250,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=16';
+import init, { App } from './pkg/hearth.js?v=19';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -260,7 +260,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=16') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=19') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -412,7 +412,7 @@ const pets = document.getElementById('pets');
 let visitors, camper, breakfast, pair;
 function loadVisitors() {
   // A missing sleeve should never prevent the other visitors coming.
-  camper ??= bytes('./camper.glb')
+  camper ??= bytes('./camper.glb?v=7')
     .then(data => app.add_camper(data))
     .catch(error => {
       firewood.hidden = true;

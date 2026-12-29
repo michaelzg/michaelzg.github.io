@@ -1210,7 +1210,7 @@ impl App {
     }
 
     pub fn add_camper(&mut self, glb: &[u8]) -> Result<(), JsValue> {
-        self.camper = camper::load(&self.gl, glb, &[]).map_err(err)?;
+        self.camper = camper::load(&self.gl, glb, &firewood::PARTS).map_err(err)?;
         Ok(())
     }
 
@@ -1809,11 +1809,7 @@ impl App {
             return toast.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
         }
         if let Guest::Firewood(gift) = v {
-            // Frame the ring from the initial zoom, leaving later pinch and wheel changes live.
-            let room = if self.size.w < self.size.h { 11.35 } else { DEFAULT_RADIUS };
-            let right = Quat::from_rotation_y(self.angles().x) * Vec3::X;
-            let radius = self.radius + (room - gift.start_radius).max(0.) * k;
-            return (self.target + right * 0.11 * k, radius.min(ZOOM.1));
+            return gift.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
         }
         if let Guest::Firefly(reply) = v {
             // A small push in for the two lights. Don't pull someone out of a close-up.
@@ -2481,7 +2477,8 @@ impl App {
             firewood::KIND if !self.camper.is_empty() => {
                 let seed = self.rng.range(-1., 1.);
                 let pause = self.rng.range(-0.21, 0.21);
-                self.begin(Guest::Firewood(firewood::Gift::new(self.theta, self.phi, self.radius, seed, pause, self.reduced)));
+                let aspect = self.size.w as f32 / self.size.h as f32;
+                self.begin(Guest::Firewood(firewood::Gift::new(self.theta, self.phi, self.radius, aspect, seed, pause, self.reduced)));
                 true
             }
             _ => return,
@@ -2695,12 +2692,7 @@ impl App {
         } else if let (Some(v), Some((kit, _))) = (self.visit.as_ref().and_then(Guest::toast), &self.toast) {
             v.cast(kit, &mut out);
         } else if let Some(v) = self.visit.as_ref().and_then(Guest::firewood) {
-            for mirror in [false, true] {
-                if let Some((model, open)) = v.camper(mirror) {
-                    let flip = if mirror { -1. } else { 1. };
-                    out.extend(self.camper.iter().map(|p| (p, rigid(model, Vec4::new(7., open, flip, 0.)))));
-                }
-            }
+            v.cast(&self.camper, &mut out);
         }
         out
     }
@@ -2783,9 +2775,12 @@ impl App {
         let gift = self.visit.as_ref().and_then(Guest::firewood);
         let toast = self.visit.as_ref().and_then(Guest::toast);
         let camper = gift.is_some() || toast.is_some();
+        let seated = gift.filter(|v| v.seated() > 0.);
         let nap = self.visit.as_ref().and_then(Guest::pets);
         let walk = if let Some(v) = nap {
             Some(light::walk_matrix(v.center()))
+        } else if let Some(v) = seated {
+            Some(light::walk_matrix(v.shadow_center()))
         } else if camper && !cast.is_empty() {
             Some(light::walk_matrix(Vec3::new(0., 0.5, 0.)))
         } else if let Some([a, b]) = &feet {
@@ -2808,6 +2803,7 @@ impl App {
         gl.viewport(0, 0, w, h);
         let sky = self.daylight.sky(&self.weather);
         let (day, bg) = (sky.day, sky.horizon);
+        let cutaway = seated.map_or(0., |v| v.cutaway(cam));
         gl.depth_mask(true);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[bg.x, bg.y, bg.z, 1.0]);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 1, &[0.0, 0.0, 0.0, 0.0]);
@@ -2941,19 +2937,35 @@ impl App {
         }
 
         // ---- whoever is passing
+        let fading = seated.is_some_and(|v| v.seated() < 1.);
         if !cast.is_empty() {
-            if day > 0. { gl.enable(GL::BLEND); }
+            if day > 0. || fading {
+                gl.enable(GL::BLEND);
+                gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
+            }
             let u = if let (Some(pair), Some(v)) = (&self.pets, nap) {
                 pair.paint(gl, v)
             } else if camper {
                 let u = self.p.camper.bind(gl);
-                u.f("uWarmth", gift.map_or(0., |v| v.warmth())).f("uOverhead", 0.);
+                u.f("uWarmth", gift.map_or(0., |v| v.warmth())).f("uOverhead", 0.)
+                    .f("uSeated", seated.map_or(-1., |v| v.seated())).f("uCutaway", cutaway);
                 u
             } else if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
             self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
             if let Some(f) = &figure {
                 u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
+            }
+            // Only blend the frontmost surface during the seated fade.
+            // Otherwise the jacket and scarf show through her face.
+            if fading {
+                gl.color_mask(false, false, false, false);
+                for (p, pose) in &cast {
+                    gl.front_face(pose.winding());
+                    pose.send(&u);
+                    p.mesh.draw(gl, GL::TRIANGLES);
+                }
+                gl.color_mask(true, true, true, true);
             }
             for (p, pose) in &cast {
                 if toast.is_some() && p.part >= 6. { continue; }
@@ -2986,11 +2998,11 @@ impl App {
         if let Some(hand) = &pulling {
             let u = p.camper.bind(gl);
             self.lights(&u, cam, &vp, None, &sky);
-            u.v3("uSmear", Vec3::ZERO).f("uWarmth", 0.62).f("uOverhead", 1.);
+            u.v3("uSmear", Vec3::ZERO).f("uWarmth", 0.62).f("uOverhead", 1.).f("uSeated", -1.).f("uCutaway", 0.);
             gl.front_face(hand.winding());
             hand.send(&u);
             u.m3("uNrmMat", &Mat3::from_mat4(hand.model));
-            for part in &self.camper {
+            for part in self.camper.iter().filter(|p| p.part < 6.) {
                 u.f("uPart", part.part);
                 part.mesh.draw(gl, GL::TRIANGLES);
             }
@@ -3052,20 +3064,24 @@ impl App {
             gl.front_face(hand.winding());
             hand.send(&u);
             u.m3("uNrmMV", &Mat3::from_mat4(view * hand.model));
-            for part in &self.camper {
+            for part in self.camper.iter().filter(|p| p.part < 6.) {
                 u.f("uWidth", 1.3 * dpr).v3("uCol", srgb(if part.part < 2. { 0x431820 } else { 0x151324 }));
                 part.mesh.draw(gl, GL::TRIANGLES);
             }
             gl.front_face(GL::CCW);
         }
         let raid = figure.as_ref().map(|f| f.dim);
-        if day > 0. && !cast.is_empty() { gl.enable(GL::BLEND); }
+        if (day > 0. || fading) && !cast.is_empty() { gl.enable(GL::BLEND); }
         u.v3("uHorizon", bg).f("uDay", day);
+        u.f("uCutaway", cutaway).f("uSeated", seated.map_or(0., |v| v.seated()));
         for (p, pose) in &cast {
             // the pen each part is drawn with, and where it fades into the distance
             let (w, col) = if toast.is_some() && p.part >= 6. {
                 gl.front_face(pose.winding());
                 toast::INK[p.part as usize - 6]
+            } else if gift.is_some() && p.part >= 6. {
+                gl.front_face(pose.winding());
+                firewood::INK[p.part as usize - 6]
             } else if camper {
                 gl.front_face(pose.winding());
                 [(1.42, 0x431820), (0.55, 0x8b4034), (1.9, 0x151324), (1.25, 0x211528), (0.65, 0x3c1e1a), (0.65, 0x120e1c)][p.part as usize]
@@ -3087,6 +3103,7 @@ impl App {
             u.f("uWidth", w * dpr).v3("uCol", srgb(col)).f("uDusk", far);
             p.mesh.draw(gl, GL::TRIANGLES);
         }
+        u.f("uCutaway", 0.).f("uSeated", 0.);
         gl.front_face(GL::CCW);
         gl.cull_face(GL::BACK);
         gl.disable(GL::BLEND);

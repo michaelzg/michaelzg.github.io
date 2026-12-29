@@ -42,8 +42,10 @@ vec3 hash3(vec2 p){
 /// 4 something long, modelled straight along z, bent along the curve in uLimb (how fat);
 /// 5 a hand whose fingers curl (0 open, 1 shut);
 /// 6 fur that stands on end (how far).
-/// 7 camper's fingers (release, handedness), 8 a fractured log (seconds, ash).
+/// 7 camper's fingers (opening, handedness, negative for warmth or positive for tarp grip).
+/// 8 a fractured log (seconds, ash).
 /// 9 toast hand (board or utensil, lifted crust, thumb on crust).
+/// 10 the camper's smile (strength), 11 her hair (swing).
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
@@ -56,7 +58,14 @@ uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop
 uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 8.5) {
+  if (uDeform.x > 10.5) {
+    float swing = uDeform.y*smoothstep(.32, 1.64, -p.y);
+    p.xy = spun(p.xy, swing);
+    n.xy = spun(n.xy, swing);
+  } else if (uDeform.x > 9.5) {
+    p += aOpen*uDeform.y + aRelease*uDeform.z;
+    n = normalize(n + aOpenN*uDeform.y + aReleaseN*uDeform.z);
+  } else if (uDeform.x > 8.5) {
     // Support and guide are mutually exclusive. The last two weights
     // move the fingertips from beside the crust to beneath it.
     float board = max(0.,uDeform.y), guide = max(0.,-uDeform.y);
@@ -75,15 +84,23 @@ void deform(inout vec3 p, inout vec3 n){
     }
     n = mat3(piece)*n;
   } else if (uDeform.x > 6.5) {
-    float opening = uDeform.y*2.0;
-    float release = 1.0 - abs(opening - 1.0), spread = max(0.0, opening - 1.0);
-    p += aRelease*release + aOpen*spread;
-    n = normalize(n + aReleaseN*release + aOpenN*spread);
-    // A rain flap fits more snugly than a log. Curl the distal joints
-    // back into the palm while holding the gathered corner.
-    float clasp=uDeform.w*(1.-smoothstep(-0.19,0.18,p.y))*(1.-smoothstep(1.47,1.64,p.x));
-    p.z *= 1.-0.57*clasp;
-    p.y += 0.115*clasp*clasp;
+    if (uDeform.w < 0.) {
+      // Warming has its own relaxed and open finger poses in wrist space.
+      p += mix(aGuide, aTouch, uDeform.y);
+      n = normalize(n + mix(aGuideN, aTouchN, uDeform.y));
+      float k = smoothstep(-0.14,0.03,p.x);
+      p = mix(p, uLimb*p, k);
+      n = normalize(mix(n, uLimb*n, k));
+    } else {
+      float opening = uDeform.y*2.0;
+      float release = 1.0 - abs(opening - 1.0), spread = max(0.0, opening - 1.0);
+      p += aRelease*release + aOpen*spread;
+      n = normalize(n + aReleaseN*release + aOpenN*spread);
+      // Curl the distal joints back into the palm around the rain flap.
+      float clasp=uDeform.w*(1.-smoothstep(-0.19,0.18,p.y))*(1.-smoothstep(1.47,1.64,p.x));
+      p.z *= 1.-0.57*clasp;
+      p.y += 0.115*clasp*clasp;
+    }
     p.z *= uDeform.z; n.z *= uDeform.z;
   } else if (uDeform.x > 5.5) {
     p += n*uDeform.y;
@@ -130,9 +147,10 @@ pub fn cel_vs() -> String {
         "{HEAD}{DEFORM}{}",
         r#"
 uniform mat4 uModel; uniform mat4 uViewProj; uniform mat3 uNrmMat; uniform vec3 uSmear;
+layout(location=11) in vec3 aTint; out vec3 vTint;
 out vec3 vW; out vec3 vN; out vec2 vUv; out vec3 vL;
 void main(){
-  vec3 p = aPos, n = aNrm; deform(p, n); vL = aPos;
+  vec3 p = aPos, n = aNrm; deform(p, n); vL = aPos; vTint = aTint;
   vec4 w = uModel * vec4(p, 1.0);
   vN = normalize(uNrmMat * n); vUv = aUv;
   if (dot(uSmear, uSmear) > 1e-6) w.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(vN, normalize(uSmear)));
@@ -895,13 +913,26 @@ void main(){
     )
 }
 
+// Same screen-door pattern on the coat and ink so the depth buffer sees
+// through both layers when the viewer orbits directly behind the camper.
+const CUTAWAY: &str = r#"
+uniform float uCutaway, uSeated;
+vec4 visitorColor(vec3 col, float dusk){
+  return uSeated > 0. ? vec4(col,uSeated) : fadeGuest(col,dusk);
+}
+void cutaway(){
+  if (uCutaway > 0. && fract(52.982 * fract(dot(floor(gl_FragCoord.xy),vec2(0.06711,0.00584)))) < uCutaway) discard;
+}
+"#;
+
 /// The camper's jacket, double-striped cuff and hands. Painted warmth on the
 /// knuckles travels with the fingers as they uncurl toward the fire.
 pub fn camper_fs() -> String {
-    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", r#"
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{CUTAWAY}{}", r#"
 uniform float uPart, uWarmth, uOverhead;
 uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
+in vec3 vTint;
 void main(){
   vec3 n = normalize(vN), eye = normalize(uCam - vW);
   vec3 toFire = uFirePos - vW;
@@ -930,27 +961,81 @@ void main(){
       col += vec3(0.32,0.24,0.11)*cut(0.975, dot(n,normalize(eye+l)));
     } else {
       col *= 1.0 - 0.39*vUv.y;
+      if (uSeated >= 0.) {
+        // Keep the knuckles and curled finger edges legible against the glow.
+        vec3 fill = base * (vec3(.58,.32,.37)+vec3(.60,.56,.43)*smoothstep(-.75,.63,dot(n,l)));
+        col = mix(col,fill,.56);
+        col += vec3(0.10,0.037,0.004)*uWarmth*cut(0.53, vUv.x);
+      }
     }
     col = mix(col, rgb(0xffba66), rim*0.66);
+  } else if (uPart >= 8.5) {
+    // Brass, wool, trousers and boots.
+    const int palette[4] = int[4](0xf1bc78, 0xcb3646, 0x494667, 0x493243);
+    vec3 base = rgb(palette[clamp(int(uPart)-9,0,3)]);
+    float g = light + 0.075*reach + 0.018*grain;
+    col = base*mix(vec3(0.22,0.17,0.36), vec3(0.52,0.56,0.78), moon);
+    col = daylight(warmed(col, base, g), base, moon);
+    if (uPart == 13.) {
+      // Fill under the brows and use a broad terminator across the cheek.
+      float fire = smoothstep(-.34,.83,dot(n,l));
+      float sky = smoothstep(-.38,.72,n.y);
+      col = vTint * (vec3(.55,.32,.43) + sky*vec3(.32,.30,.33)
+                  + fire*vec3(.66,.49,.24) + uWarmth*vec3(.10,.022,.0));
+      col += pow(max(dot(n,normalize(l+eye)),0.),32.)*vec3(.095,.048,.024);
+      col = mix(col, vTint*(.73+.52*sky+.16*fire), .65*uDay);
+      col *= mix(vec3(1.), vec3(.61,.43,.51), vUv.x);
+    } else if (uPart == 14.) {
+      // Pearl white on the crown, lavender in the shadowed underlayers.
+      float sky = .54*dot(n,normalize(vec3(-.4,1.,.38))) + .28*vL.y + .44;
+      float sheen = smoothstep(-.40,.84,sky);
+      float strand = sin(37.699*vUv.x+1.3*sin(vL.y*3.));
+      col = mix(rgb(0x696181),rgb(0xedebfb),sheen);
+      col *= .91 + .058*strand + .035*grain + .065*cut(.62,sky);
+      col += vec3(.31,.166,.059)*smoothstep(-.18,.78,dot(n,l));
+      float glint = (vL.y-.25+.07*sin(7.*vL.x+3.*vL.z));
+      col += vec3(.23,.21,.18)*exp(-140.*glint*glint)*(.65+.35*strand);
+      col *= vTint;
+      col += vec3(.10,.12,.18)*pow(max(0.,1.-abs(dot(n,eye))),3.);
+    } else if (uPart == 15.) {
+      col = rgb(0x30182b);
+    } else if (uPart == 16.) {
+      col = rgb(0x674857);
+    } else if (uPart == 17. || uPart == 19. || uPart == 9.) {
+      base = uPart == 19. ? rgb(0x27bcbe) : rgb(0xffc45a);
+      col = base*(.48+.94*smoothstep(-.15,.86,dot(n,l))) +
+            vec3(1.,.85,.63)*pow(max(0.,dot(n,normalize(l+eye))),12.);
+    } else if (uPart == 18.) {
+      col = vTint;
+    }
+    if (uPart < 15.) col = mix(col, rgb(0xffb36a), rim*max(dot(n,l)+0.16,0.0)*0.74);
   } else {
-    vec3 base = uPart < 2.5 ? rgb(0x526851) : uPart < 3.5 ? rgb(0x383139) :
+    bool jacket = uPart < 2.5 || uPart >= 5.5;
+    vec3 base = jacket ? rgb(0x30625f) : uPart < 3.5 ? rgb(0x383139) :
                 uPart < 4.5 ? rgb(0xe5b674) : rgb(0x271c29);
     float fleck = snoise(vec3(vL*9.0));
     base *= 1.0 + 0.13*grain + 0.08*fleck;
     col = base*mix(vec3(0.10,0.085,0.22),vec3(0.30,0.32,0.51),moon);
     col = warmed(col, base, light + 0.09*grain + 0.085*reach);
     col = daylight(col, base, moon);
-    if (uPart < 2.5) {
+    if (jacket) {
       float crease = snoise(vec3(8.0*vUv.x, vUv.y*2.8, 1.2)) + 0.09*fleck;
       col *= 1.0 - 0.25*hair(crease, 0.1, 0.035)*cut(0.05,grain);
       col *= 1.0 - 0.4*hair(vUv.y,0.39,0.012);
+      if (uPart == 7. && vUv.x > 1.5) {
+        vec2 p = abs(vUv-vec2(3.,0.));
+        float star = 1.-cut(.72, min(p.x+2.8*p.y, p.y+2.8*p.x));
+        float trim = max(star,hair(length(p),.86,.066));
+        col = mix(rgb(0x142e3a),rgb(0xf9ba62)*(.73+.4*moon),trim);
+      }
     } else if (uPart < 3.5) {
       col *= 0.86 + 0.14*cos(vUv.x*188.496);
     }
     col = mix(col, rgb(0xff9c48), rim*max(dot(n,l)+0.18,0.0)*0.76);
   }
   float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.5,3.2,vW.y));
-  o = fadeGuest(col, dusk*(1. - uOverhead));
+  cutaway();
+  o = visitorColor(col, dusk*(1. - uOverhead));
   oG = vec4(0.);
 }"#)
 }
@@ -1298,11 +1383,16 @@ void main(){
 
 pub fn hull_fs() -> String {
     format!(
-        "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{}",
+        "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{CUTAWAY}{}",
         r#"
 uniform vec3 uCol; uniform float uDusk;
 in float vUp; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-void main(){ o = fadeGuest(uCol, uDusk > 0.0 ? max(uDusk, smoothstep(1.5, 3.2, vUp)) : 0.0); oG = vec4(0.0); }"#
+void main(){
+  cutaway();
+  float far = uDusk > 0. ? max(uDusk, smoothstep(1.5, 3.2, vUp)) : 0.;
+  o = visitorColor(uCol, far);
+  oG = vec4(0.);
+}"#
     )
 }
 
