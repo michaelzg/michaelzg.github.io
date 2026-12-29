@@ -301,6 +301,9 @@ export class App {
         const ret = wasm.app_rain_intensity(this.__wbg_ptr);
         return ret;
     }
+    owl_unavailable() {
+        wasm.app_owl_unavailable(this.__wbg_ptr);
+    }
     pets_unavailable() {
         wasm.app_pets_unavailable(this.__wbg_ptr);
     }
@@ -363,6 +366,17 @@ export class App {
         return ret;
     }
     /**
+     * @param {Uint8Array} glb
+     */
+    add_owl(glb) {
+        const ptr0 = passArray8ToWasm0(glb, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.app_add_owl(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Restore the saved light before the first frame without playing the transition.
      * @param {boolean} day
      */
@@ -397,7 +411,7 @@ export class App {
         return ret;
     }
     /**
-     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 cat and dog). They come at once, or as soon as the fire is free.
+     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 cat and dog, 6 owl). They come at once, or as soon as the fire is free.
      * @param {number} kind
      */
     send_for(kind) {

@@ -47,6 +47,7 @@ vec3 hash3(vec2 p){
 /// 9 toast hand (board or utensil, lifted crust, thumb on crust).
 /// 10 the camper's smile (strength), 11 her hair (swing).
 /// 12 walking trousers (shin and thigh lengths, knee rotation in uLimb).
+/// 13 the owl's wing (height of the arch).
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
@@ -64,7 +65,12 @@ void wrist(inout vec3 p, inout vec3 n, vec3 pivot, vec3 axis){
   n = normalize(mix(n, uLimb*n, k));
 }
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 11.5) {
+  if (uDeform.x > 12.5) {
+    // Bend the flight feathers from the wrist and flatten them at the tip.
+    float t = p.x/1.45;
+    p.y += uDeform.y*4.*t*(1.-t);
+    n.x -= n.y*uDeform.y*4.*(1.-2.*t)/1.45;
+  } else if (uDeform.x > 11.5) {
     // The original trouser tube spans y=1.56..3.81 above the turned
     // hem. Extend it into the coat and skin it across the moving knee.
     float shin = uDeform.y, thigh = uDeform.z;
@@ -1857,4 +1863,8 @@ pub fn toast_fs() -> String {
 
 pub fn pets_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("pets.glsl"))
+}
+
+pub fn owl_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("owl.glsl"))
 }

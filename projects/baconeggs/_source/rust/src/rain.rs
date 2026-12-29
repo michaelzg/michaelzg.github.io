@@ -14,6 +14,8 @@ const RING: f32 = 1.;
 const CROWN: f32 = 2.;
 const SPOT: f32 = 3.;
 const BEAD: f32 = 4.;
+const PEARL: f32 = 5.;
+const CAPACITY: usize = MAX * 3;
 
 struct Stone {
     index: usize,
@@ -260,7 +262,7 @@ impl Spray {
         gl.bind_vertex_array(Some(&vao));
         let buf = gl.create_buffer().ok_or("rain buffer")?;
         gl.bind_buffer(GL::ARRAY_BUFFER, Some(&buf));
-        gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (MAX * 3 * STRIDE * 4) as i32, GL::DYNAMIC_DRAW);
+        gl.buffer_data_with_i32(GL::ARRAY_BUFFER, (CAPACITY * STRIDE * 4) as i32, GL::DYNAMIC_DRAW);
         for (i, n, offset) in [(0, 4, 0), (1, 4, 16), (2, 2, 32)] {
             gl.enable_vertex_attrib_array(i);
             gl.vertex_attrib_pointer_with_i32(i, n, GL::FLOAT, false, (STRIDE * 4) as i32, offset);
@@ -268,10 +270,10 @@ impl Spray {
         }
         gl.bind_vertex_array(None);
         let paint = gfx::program(gl, "rain", &(HEAD.to_owned() + VS), &(HEAD.to_owned() + FS))?;
-        Ok(Self { vao, buf, paint, data: Vec::with_capacity(MAX * 3 * STRIDE) })
+        Ok(Self { vao, buf, paint, data: Vec::with_capacity(CAPACITY * STRIDE) })
     }
 
-    pub fn draw(&mut self, gl: &GL, rain: &Rain, sky: &crate::light::Sky, vp: &Mat4, cam: Vec3, right: Vec3) {
+    pub fn draw(&mut self, gl: &GL, rain: &Rain, sky: &crate::light::Sky, vp: &Mat4, cam: Vec3, right: Vec3, owl: Option<&crate::owl::Shelter>) {
         self.data.clear();
         for d in &rain.drops {
             let mut push = |p: Vec3, dir: Vec3, kind: f32, age: f32| {
@@ -300,6 +302,13 @@ impl Spray {
                     push(p, Vec3::ZERO, CROWN, -t / 0.16);
                 }
             }
+        }
+        if let Some(v) = owl {
+            v.water(|p, size| {
+                if self.data.len() < CAPACITY * STRIDE {
+                    self.data.extend_from_slice(&[p.x, p.y, p.z, PEARL, 0., 0., 0., size, 1., 0.]);
+                }
+            });
         }
         if self.data.is_empty() {
             return;
@@ -365,10 +374,14 @@ void main(){
     p.xz+=q*size*(0.048+0.041*smoothstep(0.,0.21,age));
     col=vec3(0.003,0.007,0.014);
     alpha=(p.y>-0.65?0.27:0.42)*(1.-smoothstep(0.31,1.,age));
-  } else {
+  } else if(kind<4.5) {
     p+=uRight*q.x*0.024*age;
     p.y-=uv.y*0.072*age;
     alpha=age;
+  } else {
+    // A deep blue rim, a spot of sky and an orange reflection below.
+    p+=size*(q.x*uRight+1.32*q.y*cross(toEye,uRight));
+    col=mix(vec3(.25,.67,1.18),vec3(.64,1.,1.31),uDay);
   }
   vUv=q;vInfo=vec4(kind,age,seed,size);
   vPaint=vec4(col,alpha);
@@ -406,10 +419,22 @@ void main(){
     a*=max(crown,dots)*(1.-smoothstep(0.8,1.,abs(q.x)));
   }else if(kind<3.5){
     a*=(1.-smoothstep(0.49,0.97,r+0.067*sin(q.x*12.+seed)))*(1.-smoothstep(0.15,0.38,uWet));
-  }else{
+  }else if(kind<4.5){
     a*=1.-smoothstep(0.48,0.84,length(q*vec2(1.1-0.38*y,1.)));
   }
-  o=vec4(vPaint.rgb,a);oG=vec4(0.);
+  if(kind>4.5){
+    float scale=smoothstep(.05,.14,vInfo.w);
+    float d=length(vec2(q.x*(1.+scale*(.28+q.y*.45)),q.y+.10*scale));
+    float edge=smoothstep(.55,.85,d);
+    vec3 col=mix(vPaint.rgb,vec3(0.032,0.126,0.30),edge*scale);
+    col=mix(col,vec3(1.9,.74,.19),smoothstep(.41,.88,-q.y)*scale);
+    float spot=length((q-vec2(-.24,.28))*vec2(1.,.70));
+    col+=vec3(1.32)*(1.-smoothstep(.14,.24,spot));
+    float cover=1.-smoothstep(.81,.95,d);
+    o=vec4(col,cover*mix(.78,.99,edge));oG=vec4(0.);
+  }else{
+    o=vec4(vPaint.rgb,a);oG=vec4(0.);
+  }
 }
 "#;
 

@@ -16,7 +16,7 @@ const takes = {
 };
 
 // These are cue bits, separate from the alternate takes in moments.mp3.
-const PUFF = 14, PULSE = 15;
+const PUFF = 14, PULSE = 15, HOOT = 29, RUFFLE = 30;
 
 // Soft air through two low-pass filters, or a tiny glassy ping with an airy attack.
 function replySound(context, puff) {
@@ -35,6 +35,31 @@ function replySound(context, puff) {
       const phase = 2 * Math.PI * (1390 * t + 2.8 * Math.exp(-96 * t));
       const glint = Math.sin(phase) + 0.25 * Math.sin(2.33 * phase) * Math.exp(-16 * t);
       samples[i] = 0.024 * (glint + 0.6 * breath) * (1 - Math.exp(-150 * t)) * Math.exp(-8 * t);
+    }
+  }
+  return buffer;
+}
+
+// A breathy hoot that falls away in pitch, or three overlapping
+// brushes of feathers. Cache each sound at the mixer's sample rate.
+function owlSound(context, hoot) {
+  const rate = context.sampleRate;
+  const buffer = context.createBuffer(1, Math.round(rate * (hoot ? 0.72 : 0.52)), rate);
+  const samples = buffer.getChannelData(0);
+  const brush = u => u > 0 ? u * Math.exp(1 - u) : 0;
+  let air = 0, down = 0, phase = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate;
+    air += 0.28 * (Math.random() * 2 - 1 - air);
+    down += 0.06 * (air - down);
+    if (hoot) {
+      const hz = 380 - 81 * t - 56 * Math.exp(-27 * t) + 3 * Math.sin(37 * t);
+      phase += 2 * Math.PI * hz / rate;
+      const call = Math.sin(phase) + 0.13 * Math.sin(2 * phase) + 0.35 * down;
+      samples[i] = 0.11 * call * (1 - Math.exp(-24 * t)) * Math.exp(-14 * t * t);
+    } else {
+      const flutter = brush(28 * t) + 0.78 * brush(30 * (t - 0.14)) + 0.5 * brush(36 * (t - 0.25));
+      samples[i] = 0.37 * (air - down) * flutter;
     }
   }
   return buffer;
@@ -164,7 +189,12 @@ function createMixer(app, partial) {
   const loading = new Map();
   const previous = new Map();
   const voices = new Set();
-  const reply = {};
+  const synth = {
+    [PUFF]: () => replySound(context, true),
+    [PULSE]: () => replySound(context, false),
+    [HOOT]: () => owlSound(context, true),
+    [RUFFLE]: () => owlSound(context, false),
+  };
   const effects = {};
   let heat, sleep, active, requestedWeather, rainLevel;
 
@@ -210,10 +240,10 @@ function createMixer(app, partial) {
 
   function play(index) {
     if (index === DROP) return track(weather.impact());
-    const soft = index === PUFF || index === PULSE;
+    const generate = synth[index];
     const start = index >= TOAST ? TOAST : index >= FIREWOOD ? FIREWOOD : 0;
-    const buffer = soft ? (reply[index] ??= replySound(context, index === PUFF))
-                        : start === TOAST ? effects.toast : start === FIREWOOD ? effects.firewood : effects.moments;
+    const buffer = generate ? (effects[index] ??= generate())
+                            : start === TOAST ? effects.toast : start === FIREWOOD ? effects.firewood : effects.moments;
     if (!buffer) return;
     const last = previous.get(index);
     // Multiple sparks or paws can land in very quick succession.
@@ -225,10 +255,10 @@ function createMixer(app, partial) {
     previous.set(index, { take, time: context.currentTime });
     const source = context.createBufferSource();
     source.buffer = buffer;
-    if (!soft) source.playbackRate.value = 0.94 + Math.random() * 0.12;
+    if (index !== PUFF && index !== PULSE) source.playbackRate.value = 0.94 + Math.random() * 0.12;
     source.connect(channels.action);
     track(source);
-    if (soft) source.start();
+    if (generate) source.start();
     else if (start) source.start(0, 1.5 * slot, 1.46);
     else source.start(0, slot, 0.96);
   }

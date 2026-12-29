@@ -19,15 +19,16 @@ pub struct Pitch {
     low: f32,
     sway: f32,
     show: f32,
+    pub leak: Vec4,
 }
 
 impl Pitch {
     pub fn new(w: &Weather) -> Self {
         let t = w.age;
         let dip = if w.setup() { smooth(5.9, 8.1, t) * (1. - smooth(11.85, 13.8, t)) } else { 0. };
-        let show = if w.setup() { smooth(5.6, 6.8, t) } else { smooth(0., 0.36, w.cover) };
+        let show = if w.setup() && w.sleeve { smooth(5.6, 6.8, t) } else { smooth(0., 0.36, w.cover) };
         let low = 3.035 - 0.55 * dip + 0.04 * (w.wind.x - 1.);
-        Pitch { open: w.cover, low, sway: w.wind.x - 1., show }
+        Pitch { open: w.cover, low, sway: w.wind.x - 1., show, leak: Vec4::ZERO }
     }
 
     // The back hem can pass directly across the camper's head. Extend
@@ -156,7 +157,8 @@ impl Tarp {
         }
         let eye = weather.stage.inverse() * (cam - crate::DEFAULT_TARGET).normalize();
         // The fly cuts away as the orbit goes overhead, as in a model tent.
-        let alpha = pitch.show * smooth(0.84, 0.59, eye.y) * smooth(-0.24, 0.13, eye.z);
+        let front = smooth(-0.24, 0.13, eye.z);
+        let alpha = pitch.show * smooth(0.84, 0.59, eye.y) * front.max(pitch.leak.w);
         if alpha <= 0. {
             return;
         }
@@ -166,6 +168,7 @@ impl Tarp {
             .m3("uStage", &Mat3::from_quat(weather.stage))
             .v4("uShape", Vec4::new(pitch.open, pitch.low, pitch.sway, alpha))
             .v3("uEye", eye)
+            .v4("uLeak", (weather.stage.inverse() * pitch.leak.truncate()).extend(pitch.leak.w))
             .f("uDay", day)
             .v2("uHalf", HALF)
             .i("uPaint", 5)
@@ -181,7 +184,7 @@ const VS: &str = r#"
 layout(location=0) in vec3 a;
 uniform mat4 uVP;
 uniform mat3 uStage;
-uniform vec4 uShape;
+uniform vec4 uShape, uLeak;
 uniform vec2 uHalf;
 uniform float uTau, uRoll;
 out vec3 vLocal, vParam;
@@ -192,7 +195,12 @@ vec3 fabric(float x, float z) {
   float roll = sin(42.*x + 3.25*z + uShape.z) + 0.6*sin(68.*x + 6.*z);
   y += (0.038 + 0.20*loose)*roll*min(1.,z*3.)*sin(uTau*0.5*x);
   float width = mix(0.91,2.*uHalf.x,uShape.x);
-  return vec3(-uHalf.x+x*width+z*(x-0.5)*2.4, y+z*(5.65+0.32*sin(z*3.14159)), (2.*z-1.)*uHalf.y);
+  vec3 point=vec3(-uHalf.x+x*width+z*(x-0.5)*2.4, y+z*(5.65+0.32*sin(z*3.14159)), (2.*z-1.)*uHalf.y);
+  // The weight of the pool pulls the cloth down towards the leak.
+  float d=length(point.xz-uLeak.xz);
+  float pool=min(point.y,uLeak.y+.44*d+.15*d*d);
+  point.y=mix(point.y,pool,uLeak.w);
+  return point;
 }
 void main() {
   float u=a.x,v=a.y;
@@ -219,7 +227,7 @@ void main() {
 
 const FS: &str = r#"
 uniform sampler2D uPaint;
-uniform vec4 uShape;
+uniform vec4 uShape, uLeak;
 uniform vec3 uEye;
 uniform float uDay, uRoll;
 in vec3 vLocal, vParam;
@@ -251,6 +259,7 @@ void main() {
   }
   float sight = dot(uEye.xz,vLocal.xz);
   float alpha=uShape.w*(1.-smoothstep(0.09,1.6,sight)*(1.-smoothstep(3.65,4.75,vLocal.y)));
+  alpha=max(alpha,uShape.w*uLeak.w*(1.-smoothstep(.18,1.2,distance(vLocal,uLeak.xyz))));
   // Leave the cord and hem legible during the cutaway.
   float hem=max(step(0.5,vParam.z),1.-smoothstep(0.018,0.045,p.y));
   alpha=mix(alpha,sqrt(alpha),hem*uRoll);

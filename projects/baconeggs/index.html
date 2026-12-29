@@ -87,11 +87,16 @@
   /* Keep the live region available without reserving space for an empty message. */
   #notice:empty { position: absolute; }
   #controls:has(#forecast:not([hidden])) #notice { visibility: hidden; }
-  /* Switch to two rows before the ten buttons shrink below 44px each. */
-  @media (max-width: 484px) {
-    #controls { display: grid; justify-items: center; border-radius: 24px; }
+  /* Center the seven visitors in two rows, four above three. Leave room
+     for two settings per row and keep each touch target at least 44px. */
+  @media (max-width: 532px) {
+    #controls {
+      --tap: clamp(44px, (100vw - 44px) / 6, 48px);
+      display: grid; justify-items: center; border-radius: 24px;
+    }
+    button { width: var(--tap); }
     #events {
-      grid-row: span 2; display: grid; grid-template-columns: repeat(3, 48px);
+      grid-row: span 2; width: calc(4 * var(--tap) + 1px); flex-wrap: wrap; justify-content: center;
       padding-right: 6px; margin-right: 6px; border-right: 1px solid #ffc27a4d;
     }
     #events::after { display: none; }
@@ -215,6 +220,17 @@
       </g>
     </svg>
   </button>
+  <button type="button" id="owl" aria-label="A Little Shelter with Pepper the owl. Brings a passing shower if dry." title="A Little Shelter with Pepper the owl · Brings a passing shower if dry">
+    <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
+      <path d="M6 4q6 1 10 5a22 22 0 0 1 12 0q4-4 10-5l-1 9q3 4 2 11c-1 10-8 15-17 15S6 34 5 24q-1-7 2-11Z"/>
+      <path fill="#17122a" d="M14.4 11a8 8 0 1 0 5.2 14l2.4 3.8 2.4-3.8a8 8 0 1 0-2.4-8.5A8 8 0 0 0 14.4 11Z"/>
+      <path d="M8 26q1 6 6 8m22-8q-1 6-6 8m-13-4 1.5 1.5L20 30m4 0 1.5 1.5L27 30m-6.5 4 1.5 1.5 1.5-1.5" fill="none" stroke="#17122a" stroke-width="1.6" stroke-linecap="round"/>
+      <g class="kindling">
+        <g class="eye"><circle cx="14.4" cy="19" r="5.9"/><circle cx="15" cy="19" r="3.8" fill="#17122a"/><circle cx="13.6" cy="17.5" r="1.3"/></g>
+        <g class="eye"><circle cx="29.6" cy="19" r="5.9"/><circle cx="29" cy="19" r="3.8" fill="#17122a"/><circle cx="27.6" cy="17.5" r="1.3"/></g>
+      </g>
+    </svg>
+  </button>
 </div>
 
 <div id="weather">
@@ -271,7 +287,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=20';
+import init, { App } from './pkg/hearth.js?v=21';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -281,7 +297,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=20') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=21') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -448,6 +464,8 @@ function showEvents() {
   buttons.forEach((button, i) => {
     button.dataset.state = i === here ? 'here' : i === coming ? 'coming' : '';
     button.setAttribute('aria-disabled', i === here);
+    if (i === coming || i === here) button.setAttribute('aria-description', i === coming ? 'Queued' : 'Playing');
+    else button.removeAttribute('aria-description');
   });
 }
 
@@ -456,7 +474,8 @@ function showEvents() {
 const firewood = document.getElementById('firewood');
 const toast = document.getElementById('toast');
 const pets = document.getElementById('pets');
-let visitors, camper, breakfast, pair;
+const owl = document.getElementById('owl');
+let visitors, camper, breakfast, pair, pepper;
 function loadVisitors() {
   // A missing sleeve should never prevent the other visitors coming.
   camper ??= bytes('./camper.glb?v=7')
@@ -480,6 +499,13 @@ function loadVisitors() {
       app.pets_unavailable();
       console.warn('No paws tonight.', error);
     });
+  pepper ??= bytes('./owl.glb')
+    .then(data => app.add_owl(data))
+    .catch(error => {
+      owl.hidden = true;
+      app.owl_unavailable();
+      console.warn('No owl tonight.', error);
+    });
   visitors ??= asset('./visitors.glb')
     .then(async response => {
       if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
@@ -499,7 +525,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=6').then(({ setupSound }) => { soundFrame = setupSound(app); })
+  import('./sound.js?v=7').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>
