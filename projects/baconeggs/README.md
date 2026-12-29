@@ -4,7 +4,9 @@ A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Th
 
 ## Day and night
 
-Use the sun beside the cloud in the bottom bar to see the clearing in daylight. Use the moon to return to night. The first visit starts at night. The browser remembers your choice when local storage is available. Switching keeps the camera, weather and visitors in place. With reduced motion, the light changes instantly.
+The clearing follows your device’s local clock. Daylight starts at 6 a.m. and night starts at 6 p.m. The light changes automatically while the page is open.
+
+Use the sun or moon in the bottom bar to switch early. Tap again to return to local time. A manual choice lasts until the next 6 a.m. or 6 p.m. change and survives reloads when local storage is available. Switching keeps the camera, weather and visitors in place. With reduced motion, the light changes instantly.
 
 ## Under the Tarp
 

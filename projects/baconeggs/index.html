@@ -289,20 +289,43 @@ app.seed(Math.random() * 2 ** 32);
 
 const day = document.getElementById('day');
 const timeKey = 'baconeggs-time';
+let dayTimer, flippedUntil;
+try { flippedUntil = Number(localStorage.getItem(timeKey)); } catch {}
+
 function chooseDay(enabled) {
+  if (!day.hidden && day.getAttribute('aria-pressed') === String(enabled)) return;
   app.set_day(enabled);
   document.body.classList.toggle('day', enabled);
   day.setAttribute('aria-pressed', String(enabled));
   day.title = enabled ? 'Switch to night mode' : 'Switch to day mode';
 }
-let savedTime;
-try { savedTime = localStorage.getItem(timeKey); } catch {}
-chooseDay(savedTime === 'day');
-day.addEventListener('click', () => {
-  const enabled = day.getAttribute('aria-pressed') !== 'true';
-  chooseDay(enabled);
-  try { localStorage.setItem(timeKey, enabled ? 'day' : 'night'); } catch {}
-});
+
+function syncDay(toggle = false) {
+  const now = new Date();
+  const hour = now.getHours();
+  const daylight = hour >= 6 && hour < 18;
+  // Use local calendar hours so a clock change overnight still ends at 6 a.m.
+  const next = new Date(now);
+  if (hour >= 18) next.setDate(next.getDate() + 1);
+  const until = next.setHours(daylight ? 18 : 6, 0, 0, 0);
+
+  // A tap reverses just this period. Old permanent 'day'/'night' values never match.
+  if (toggle) {
+    flippedUntil = flippedUntil === until ? 0 : until;
+    try {
+      if (flippedUntil) localStorage.setItem(timeKey, String(flippedUntil));
+      else localStorage.removeItem(timeKey);
+    } catch {}
+  }
+  chooseDay(flippedUntil === until ? !daylight : daylight);
+
+  // Check on the minute, including after a time zone or device clock change.
+  clearTimeout(dayTimer);
+  if (!document.hidden) dayTimer = setTimeout(syncDay, 60_000 - now.getTime() % 60_000);
+}
+day.addEventListener('click', () => syncDay(true));
+addEventListener('pageshow', () => syncDay());
+syncDay();
 day.hidden = false;
 
 // The weather is a persistent preference, independent of the visitor queue.
@@ -404,7 +427,10 @@ function resume() {
   last = performance.now();
   if (!document.hidden && !frameHandle) frameHandle = requestAnimationFrame(loop);
 }
-document.addEventListener('visibilitychange', resume);
+document.addEventListener('visibilitychange', () => {
+  syncDay();
+  resume();
+});
 resume();
 requestAnimationFrame(() => {
   canvas.classList.add('ready');
