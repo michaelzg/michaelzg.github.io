@@ -19,6 +19,7 @@ pub const GROUND: f32 = -0.67;
 pub enum Cue {
     Foley(u32),
     Crumbs(Vec3),
+    Dust { at: Vec3, along: Vec3 },
     Cinders { at: Vec3, landing: bool },
     /// His first, too-loud reply and the two small lights that follow.
     Breath,

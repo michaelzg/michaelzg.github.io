@@ -220,7 +220,7 @@
       </g>
     </svg>
   </button>
-  <button type="button" id="owl" aria-label="A Little Shelter with Pepper the owl. Brings a passing shower if dry." title="A Little Shelter with Pepper the owl · Brings a passing shower if dry">
+  <button type="button" id="owl" aria-label="A Little Shelter with Pepper the owl" title="A Little Shelter with Pepper the owl">
     <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
       <path d="M6 4q6 1 10 5a22 22 0 0 1 12 0q4-4 10-5l-1 9q3 4 2 11c-1 10-8 15-17 15S6 34 5 24q-1-7 2-11Z"/>
       <path fill="#17122a" d="M14.4 11a8 8 0 1 0 5.2 14l2.4 3.8 2.4-3.8a8 8 0 1 0-2.4-8.5A8 8 0 0 0 14.4 11Z"/>
@@ -287,7 +287,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=21';
+import init, { App } from './pkg/hearth.js?v=22';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -297,7 +297,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=21') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=22') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);

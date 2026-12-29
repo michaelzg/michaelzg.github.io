@@ -34,7 +34,6 @@ pub struct Weather {
     pub age: f32,
     passing: f32,
     pulling: bool,
-    quick: bool,
     pub sleeve: bool,
     pub rain: f32,
     pub wet: f32,
@@ -63,7 +62,6 @@ impl Weather {
             age: 0.,
             passing: 0.,
             pulling: false,
-            quick: false,
             sleeve: false,
             rain: 0.,
             wet: 0.,
@@ -115,29 +113,13 @@ impl Weather {
         }
         self.start = Vec3::new(self.rain, self.mist, self.cover);
         self.phase = Phase::Shower;
-        self.quick = false;
         self.pulling = false;
         self.left = self.rng.range(180., 480.) - EBB;
         self.idle = self.rng.range(35., 56.);
     }
 
-    /// An invitation in dry weather brings one shower. Keep the saved mode
-    /// intact and open the fly by the time Pepper reaches the stones.
-    pub fn shelter(&mut self, yaw: f32) {
-        if self.phase != Phase::Shower {
-            self.begin(yaw);
-            self.left = crate::owl::END;
-        }
-        self.left = self.left.max(crate::owl::END);
-        if self.age < 13.8 {
-            self.quick = true;
-            self.age = self.age.max(8.8);
-            self.sleeve = false;
-        }
-    }
-
     pub fn raining(&self) -> bool {
-        self.phase == Phase::Shower && self.cover >= 0.98
+        self.phase == Phase::Shower
     }
 
     fn finish(&mut self) {
@@ -174,13 +156,7 @@ impl Weather {
             }
             Phase::Shower => {
                 let t = self.age;
-                if self.quick {
-                    // The sky still changes from its current colour while
-                    // the fly opens within the five seconds of the walk in.
-                    self.rain = (self.rain + dt * 0.27).min(1.);
-                    self.mist = (self.mist + dt * 0.22).min(1.);
-                    self.cover = self.cover.max(smooth(8.8, 13.8, t));
-                } else if self.start.z > 0. {
+                if self.start.z > 0. {
                     // A listener can change their mind while the canvas is coming down.
                     self.rain = (self.rain + dt * 0.1).min(1.);
                     self.mist = (self.mist + dt * 0.1).min(1.);
@@ -191,7 +167,7 @@ impl Weather {
                     self.mist = self.start.y + (1. - self.start.y) * smooth(0., 19., t);
                     self.cover = smooth(8.8, 13.8, t);
                 }
-                if self.mode != Mode::Continuous {
+                if self.mode == Mode::Auto {
                     self.left -= dt;
                     if self.left <= 0. {
                         self.finish();
@@ -336,29 +312,6 @@ mod tests {
             }
         }
         cues
-    }
-
-    #[test]
-    fn an_owl_invitation_brings_rain_without_changing_the_preference() {
-        for reduced in [true, false] {
-            for mode in [0,1,2] {
-                let mut w = Weather::new(reduced);
-                w.select(mode, 0.5);
-                let saved = w.mode;
-                assert!(!w.raining());
-                w.shelter(0.5);
-                run(&mut w, DT);
-                assert!(w.mist < 0.02);
-                run(&mut w, 5.3);
-                assert!(w.raining() && !w.sleeve);
-                run(&mut w, 32.);
-                assert_eq!((w.cover, w.rain), (1., 1.));
-                run(&mut w, 74.);
-                assert!(w.mode == saved);
-                assert_eq!(w.raining(), mode == 2);
-                if mode != 2 { assert_eq!((w.cover, w.rain), (0.,0.)); }
-            }
-        }
     }
 
     #[test]

@@ -28,10 +28,11 @@ pub struct Shelter {
     camera: Vec2,
     contact: Vec3,
     reduced: bool,
+    rain: bool,
 }
 
 impl Shelter {
-    pub fn new(stones: &[Vec3], theta: f32, phi: f32, reduced: bool) -> Self {
+    pub fn new(stones: &[Vec3], theta: f32, phi: f32, reduced: bool, rain: bool) -> Self {
         // Score both sides. Leave a clear path to the ring and room for
         // the tall ear tufts underneath the skillet handle.
         let mut stage = Mat3::from_rotation_y(theta);
@@ -49,7 +50,8 @@ impl Shelter {
         if stage.x_axis.dot(perch) < 0. {
             stage.x_axis = -stage.x_axis;
         }
-        let mut visit = Self { t: HIT, perch, stage, camera: Vec2::new(yaw, 1.32 - phi), contact: Vec3::ZERO, reduced };
+        let mut visit =
+            Self { t: HIT, perch, stage, camera: Vec2::new(yaw, 1.32 - phi), contact: Vec3::ZERO, reduced, rain };
         visit.contact = visit.catch();
         visit.t = 0.;
         visit
@@ -66,15 +68,13 @@ impl Shelter {
             (4.55, sound::RUFFLE),
             (5.32, sound::PATTER),
             (SHAKE, sound::RUFFLE),
-            (7.68, sound::DROP),
             (8.06, sound::RUFFLE),
-            (8.42, sound::DROP),
             (11.45, sound::HOOT),
             (13.25, sound::SIGH),
             (17.45, sound::RUFFLE),
             (19.46, sound::HOOT),
             (24.50, sound::RUFFLE),
-            (HIT, sound::DROP),
+            (HIT, if self.rain { sound::DROP } else { sound::RUFFLE }),
             (29.8, sound::SIGH),
             (34.48, sound::HOOT),
             (35.45, sound::RUFFLE),
@@ -83,6 +83,26 @@ impl Shelter {
         ] {
             if before < at && self.t >= at {
                 cues.push(Cue::Foley(bit));
+            }
+        }
+        for at in [7.68, 8.42] {
+            if before < at && self.t >= at {
+                cues.push(if self.rain {
+                    Cue::Foley(sound::DROP)
+                } else {
+                    Cue::Dust { at: self.perch + Vec3::Y * 0.68, along: -self.right() * 1.9 }
+                });
+            }
+        }
+        if !self.rain {
+            // Two low eddies cross the stones before Pepper opens his wing.
+            for (at, offset) in [(21.65, 1.85), (23.04, 0.42)] {
+                if before < at && self.t >= at {
+                    cues.push(Cue::Dust {
+                        at: self.perch.with_y(GROUND + 0.40) + self.stage * vec3(offset, 0., 0.72),
+                        along: -self.right() * 6.2,
+                    });
+                }
             }
         }
         cues
@@ -110,7 +130,13 @@ impl Shelter {
 
     pub fn framing(&self, aspect: f32, target: Vec3, radius: f32, view: Vec2) -> (Vec3, f32) {
         let k = self.wide();
-        let leak = if self.reduced { 1. } else { hold(self.t, 20., 23., 26.6, 29.6) };
+        let leak = if !self.rain {
+            0.
+        } else if self.reduced {
+            1.
+        } else {
+            hold(self.t, 20., 23., 26.6, 29.6)
+        };
         let close = if self.reduced { 1. } else { hold(self.t, 2.5, 6.1, 34.5, 38.) };
         let center = self.perch.with_y(0.) * 0.4 + Vec3::Y * (0.46 + 0.44 * leak);
         let target = target.lerp(center + self.right() * (0.42 * (1. - close)), k);
@@ -165,7 +191,15 @@ impl Shelter {
             t if t < 38.6 => Mood::Tender,
             _ => return (Mood::Content, Look::You),
         };
-        let at = if (22.6..27.62).contains(&self.t) { self.leak().truncate() } else { self.feet() + Vec3::Y };
+        let at = if (22.6..27.62).contains(&self.t) {
+            if self.rain {
+                self.leak().truncate()
+            } else {
+                self.perch + self.right() * 2. + Vec3::Y
+            }
+        } else {
+            self.feet() + Vec3::Y
+        };
         (mood, Look::At(at))
     }
 
@@ -181,8 +215,16 @@ impl Shelter {
         (hold(self.t, 7.55, 7.71, 7.85, 8.18) + hold(self.t, 8.2, 8.43, 8.54, 9.1)) * self.energy()
     }
 
+    // The steam and the spirit bend together until the wing cuts the wind.
+    pub fn wind(&self) -> f32 {
+        if self.rain {
+            return 0.;
+        }
+        hold(self.t, 21.65, 23.6, 24.55, 25.65) * self.energy()
+    }
+
     pub fn lean(&self) -> Vec3 {
-        -self.right() * self.sputter() * 0.17
+        -self.right() * (self.sputter() * 0.17 + self.wind() * 0.24)
             - Vec3::Y * (0.11 * self.sputter() + 0.08 * hold(self.t, 29., 30.6, 33.8, 34.65))
     }
 
@@ -286,7 +328,8 @@ impl Shelter {
             )) * Mat4::from_rotation_y(yaw)
                 * Mat4::from_rotation_z(-0.13 * sway + 0.11 * rattle + 0.03 * shiver);
         let body = spine * Mat4::from_scale(vec3(width, height, width));
-        let sky = hold(t, 21.65, 22.4, 25.54, 26.33);
+        let alert = hold(t, 21.65, 22.4, 25.54, 26.33);
+        let sky = if self.rain { alert } else { 0. };
         let peek = hold(t, 2.49, 3.24, 4.17, 5.28) + hold(t, 37.02, 37.41, 37.79, 38.58);
         let head_turn = keys(
             &[
@@ -308,7 +351,7 @@ impl Shelter {
                 (36.41, 0.),
             ],
             t,
-        );
+        ) + if self.rain { 0. } else { 1.32 * alert };
         let tilt = 0.30 * hold(t, 5.64, 6.07, 6.49, 6.88) - 0.2 * hold(t, 9.32, 9.63, 10., 10.46)
             + 0.19 * hold(t, 19.12, 19.54, 20.07, 20.61)
             - 0.22 * sky
@@ -370,7 +413,7 @@ impl Shelter {
 
     pub fn leak(&self) -> Vec4 {
         let weight = hold(self.t, 18.6, 21.7, 26.5, 30.);
-        if weight <= 0. {
+        if !self.rain || weight <= 0. {
             return Vec4::ZERO;
         }
         self.contact.with_y(2.93).extend(weight)
@@ -378,6 +421,9 @@ impl Shelter {
 
     /// Shake, then the slow hanging bead, and finally the crown of spray.
     pub fn water(&self, mut drop: impl FnMut(Vec3, f32)) {
+        if !self.rain {
+            return;
+        }
         let t = self.t;
         let count = if self.reduced { 10 } else { 42 };
         if (1.4..SHAKE + 0.37).contains(&t) {
@@ -436,8 +482,9 @@ impl Shelter {
             .map(|a| hold(t, a, a + 0.1, a + 0.16, a + 0.28))
             .sum();
         let lids = (1. - shut) * (1. - blink) * (1. - 0.4 * hold(t, 9.3, 10.4, 11.51, 12.36));
-        let up = hold(t, 21.28, 21.92, 25.38, 26.08);
-        (lids, Vec2::new(-0.74 * hold(t, 4.7, 5.42, 35.72, 36.45), -0.45 + 1.45 * up))
+        let look = Vec2::new(-0.74 * hold(t, 4.7, 5.42, 35.72, 36.45), -0.45);
+        let alert = hold(t, 21.28, 21.92, 25.38, 26.08);
+        (lids, look + if self.rain { Vec2::Y } else { Vec2::X } * (1.45 * alert))
     }
 }
 
@@ -487,7 +534,8 @@ impl Pepper {
     pub fn paint<'a>(&'a self, gl: &'a GL, visit: &Shelter) -> gfx::U<'a> {
         let u = self.paint.bind(gl);
         let (lids, look) = visit.eyes();
-        u.f("uLids", lids).v2("uLook", look).f("uDry", visit.dry()).f("uDusk", visit.dusk());
+        let dry = if visit.rain { visit.dry() } else { 1. };
+        u.f("uLids", lids).v2("uLook", look).f("uDry", dry).f("uDusk", visit.dusk());
         u
     }
 }
@@ -529,7 +577,7 @@ mod tests {
         let mut location = (0., 0., Vec3::ZERO);
         for i in 0..72 {
             let theta = i as f32 * TAU / 72.;
-            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false);
+            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false, true);
             for step in 0..76 {
                 v.t = if step < 38 { 24.4 + step as f32 * 0.033 } else { 35.26 + (step - 38) as f32 * 0.033 };
                 let (pose, bend) = v.pose().wings[0];
@@ -554,7 +602,7 @@ mod tests {
         let wing = model.meshes.iter().flatten().find(|p| p.material == "OwlWing").unwrap();
         for i in 0..72 {
             let theta = i as f32 * TAU / 72.;
-            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false);
+            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false, true);
             v.t = HIT;
             let contact = v.catch();
             assert!(contact.y > 1.7 && contact.y < 2.35);
@@ -581,7 +629,7 @@ mod tests {
     #[test]
     fn soaked_arrival_shake_warmth_and_shelter_have_distinct_poses() {
         for reduced in [false, true] {
-            let mut v = Shelter::new(&stones(), 0., DEFAULT_PHI, reduced);
+            let mut v = Shelter::new(&stones(), 0., DEFAULT_PHI, reduced, true);
             let mut sounds = vec![];
             let mut particles = 0;
             while !v.over() {
@@ -621,11 +669,38 @@ mod tests {
     }
 
     #[test]
+    fn dry_visit_shakes_off_dust_and_stills_the_wind_without_water() {
+        for reduced in [false, true] {
+            let mut v = Shelter::new(&stones(), 0., DEFAULT_PHI, reduced, false);
+            let mut dust = [0, 0];
+            while !v.over() {
+                for cue in v.step(0.05) {
+                    match cue {
+                        Cue::Foley(sound::DROP) => panic!("dry visit played a drip"),
+                        Cue::Dust { .. } => dust[usize::from(v.t > 20.)] += 1,
+                        _ => {}
+                    }
+                }
+                assert_eq!(v.leak(), Vec4::ZERO);
+                v.water(|_, _| panic!("dry visit emitted a drop"));
+                if (23.7..24.35).contains(&v.t) {
+                    assert!(v.eyes().1.x > 0. && v.wind() > 0.);
+                    assert!(v.lean().dot(v.right()) < 0.);
+                }
+                if (25.8..34.).contains(&v.t) {
+                    assert_eq!((v.wind(), v.shelter()), (0., 1.));
+                }
+            }
+            assert_eq!(dust, [2, 2]);
+        }
+    }
+
+    #[test]
     fn framed_from_both_sides_on_desktop_and_phone() {
         let stones = stones();
-        for i in 0..24 {
+        for (i, rain) in (0..24).flat_map(|i| [(i, false), (i, true)]) {
             let theta = i as f32 * TAU / 24.;
-            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false);
+            let mut v = Shelter::new(&stones, theta, DEFAULT_PHI, false, rain);
             for t in [5.6, 8.4, 17.89, 21.3, 24.7, 25.7, 27., 31.] {
                 v.t = t;
                 let bird = v.pose();
@@ -648,7 +723,7 @@ mod tests {
                     if t >= 25.6 {
                         check(v.catch());
                     }
-                    if (22.8..26.).contains(&t) {
+                    if rain && (22.8..26.).contains(&t) {
                         check(v.leak().truncate());
                     }
                 }

@@ -2214,7 +2214,7 @@ impl App {
         }
 
         if let Some(v) = self.visit.as_ref().and_then(Guest::owl) {
-            self.gust *= 1. - 0.38 * v.sputter() - 0.36 * v.shelter();
+            self.gust *= 1. + 0.52 * v.wind() - 0.38 * v.sputter() - 0.36 * v.shelter();
             self.flicker *= 1. - 0.30 * v.sputter();
         }
 
@@ -2524,7 +2524,7 @@ impl App {
                 // Give automatic gifts time to burn. An explicit request can always feed the fire early.
                 let ready = !self.camper.is_empty() && self.beds.iter().all(|b| b.split.is_none_or(|s| s.age >= firewood::LIFE));
                 guest::choose(self.rng.next(), self.last_two, ready, !self.camper.is_empty() && self.toast.is_some(),
-                    self.pets.is_some(), self.owl.is_some() && self.weather.raining())
+                    self.pets.is_some(), self.owl.is_some())
             }
             None => return,
         };
@@ -2539,8 +2539,9 @@ impl App {
                 true
             }
             owl::KIND if self.owl.is_some() => {
-                self.weather.shelter(self.theta);
-                self.begin(Guest::Owl(owl::Shelter::new(&self.perches, self.theta, self.phi, self.reduced)));
+                self.begin(Guest::Owl(owl::Shelter::new(
+                    &self.perches, self.theta, self.phi, self.reduced, self.weather.raining(),
+                )));
                 true
             }
             pets::KIND if self.pets.is_some() => {
@@ -2582,6 +2583,11 @@ impl App {
             match cue {
                 Cue::Foley(bit) => self.pending_sounds |= bit,
                 Cue::Crumbs(at) => self.fx.crust(at),
+                Cue::Dust { at, along } => {
+                    if !self.reduced {
+                        self.dust.fling(at, along, 8, 0.68);
+                    }
+                }
                 Cue::Cinders { at, landing } => {
                     if !self.reduced {
                         if landing {
@@ -3405,7 +3411,8 @@ impl App {
         let cam_up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         u.m4("uViewProj", &vp).v3("uRight", right).v3("uUp", (cam_up + Vec3::Y * 0.35).normalize()).f("uTime", tt);
         let wind = self.weather.wind;
-        u.v3("uBreeze", Vec3::new(wind.x, 0., wind.y) * 0.36);
+        let breeze = Vec3::new(wind.x, 0., wind.y) * 0.36;
+        u.v3("uBreeze", breeze - shelter.map_or(Vec3::ZERO, |v| v.right() * v.wind() * 0.72));
         let steam_op = 0.20 * (1.0 + 1.1 * self.boost);
         for pl in &self.plumes {
             u.v3("uCenter", pl.pos).v2("uSize", Vec2::new(pl.w, pl.h)).f("uSeed", pl.seed).f("uAspect", pl.w / pl.h).f("uOpacity", steam_op);
