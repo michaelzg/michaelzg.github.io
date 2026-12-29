@@ -5,6 +5,10 @@ use crate::{gfx, guest::GROUND, shaders::HEAD, Rng, TAU};
 use glam::{Mat4, Vec3};
 use web_sys::WebGl2RenderingContext as GL;
 
+const BARK: f32 = 0.;
+const LEAF: f32 = 1.;
+const CROWN: f32 = 2.;
+
 pub struct Grove {
     mesh: gfx::Mesh,
     paint: gfx::Prog,
@@ -12,38 +16,46 @@ pub struct Grove {
 
 impl Grove {
     pub fn new(gl: &GL) -> Result<Self, String> {
-        let mut rng = Rng(0x1ba5c81);
-        // A separate stream keeps the original silhouettes in place at night.
-        let mut foliage = Rng(0x62c72);
         let (mut data, mut brush) = (Vec::new(), Vec::new());
-        const BARK: f32 = 0.;
-        const LEAF: f32 = 1.;
-        const CROWN: f32 = 2.;
-        let mut strip = |a: Vec3, b: Vec3, wa: Vec3, wb: Vec3, tint: f32, kind: f32| {
+        Self::plant(|a, b, wa, wb, tint, kind| {
             let corners = [a - wa, a + wa, b - wb, b + wb];
             for i in [0, 1, 3, 0, 3, 2] {
                 let p = corners[i];
                 data.extend([p.x, p.y, p.z, tint]);
                 brush.extend([(i % 2) as f32, (i / 2) as f32, kind]);
             }
-        };
+        });
+        Ok(Self {
+            mesh: gfx::mesh(gl, &[(0, 4, &data), (1, 3, &brush)], None),
+            paint: gfx::program(gl, "grove", &(HEAD.to_owned() + VS), &(HEAD.to_owned() + FS))?,
+        })
+    }
+
+    fn plant(mut strip: impl FnMut(Vec3, Vec3, Vec3, Vec3, f32, f32)) {
+        let mut rng = Rng(0x1ba5c81);
+        // A separate stream keeps the roots and the undergrowth in place.
+        let mut foliage = Rng(0x62c72);
         for (r, n) in [(14.2, 46), (9.7, 29)] {
             for i in 0..n {
                 let angle = TAU * (i as f32 + rng.next() * 0.86) / n as f32;
                 let out = Vec3::new(angle.sin(), 0., angle.cos());
                 let right = Vec3::Y.cross(out);
                 let base = out * (r + rng.range(-1.3, 1.2)) + Vec3::Y * GROUND;
-                let width = rng.range(0.065, 0.36);
-                let top = base + right * rng.range(-1.3, 1.3) + Vec3::Y * 9.;
+                // A standing visitor is about nine units high. In the opening
+                // view only the foot of the tree shows above the ground.
+                let width = right * rng.range(0.36, 0.84);
+                let top = base + right * rng.range(-2.6, 2.6) + Vec3::Y * foliage.range(27., 39.);
                 let tint = rng.range(0.3, 0.9);
-                let fork = base.lerp(top, 0.24) + right * rng.range(-0.14, 0.14);
-                strip(base, fork, right * width * 1.34, right * width, tint, BARK);
-                strip(fork, top, right * width, right * width * 0.6, tint, BARK);
+                let flare = base.lerp(top, 0.045);
+                let fork = base.lerp(top, foliage.range(0.18, 0.29)) + right * rng.range(-0.42, 0.42);
+                strip(base, flare, width * 1.48, width, tint, BARK);
+                strip(flare, fork, width, width * 0.84, tint, BARK);
+                strip(fork, top, width * 0.84, Vec3::ZERO, tint, BARK);
                 let side = if i % 2 == 0 { 1. } else { -1. };
-                let tip = fork + right * 1.35 * side + Vec3::Y * rng.range(1.1, 2.9);
-                strip(fork, tip, right * width * 0.56, Vec3::ZERO, tint, BARK);
+                let tip = fork + right * foliage.range(2.6, 4.1) * side + Vec3::Y * rng.range(2.3, 4.9);
+                strip(fork, tip, width * 0.56, Vec3::ZERO, tint, BARK);
                 // Broad strokes for the crowns and the lower bank of shrubs.
-                for (center, span) in [(tip, 1.8), (base + right * side * 0.8, 1.2)] {
+                for (center, span) in [(top, 5.8), (tip, 3.7), (base + right * side * 0.8, 1.2)] {
                     let wide = right * foliage.range(0.75, 1.65) * span;
                     let high = Vec3::Y * foliage.range(0.5, 1.1) * span;
                     strip(center - high, center + high, wide, wide, foliage.next(), CROWN);
@@ -65,10 +77,6 @@ impl Grove {
                 }
             }
         }
-        Ok(Self {
-            mesh: gfx::mesh(gl, &[(0, 4, &data), (1, 3, &brush)], None),
-            paint: gfx::program(gl, "grove", &(HEAD.to_owned() + VS), &(HEAD.to_owned() + FS))?,
-        })
     }
 
     pub fn draw(&self, gl: &GL, vp: &Mat4, cam: Vec3, sky: &crate::light::Sky) {
@@ -137,3 +145,80 @@ void main() {
   oG=vec4(0.);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wide_hiker_shot_keeps_tree_roots_inside_the_far_plane() {
+        use crate::{hiker::{Stone, Visit}, DEFAULT_TARGET, NEAR_FAR, PHI, SOCKETS, ZOOM};
+        use glam::{Quat, Vec2};
+
+        let mut roots = Vec::new();
+        Grove::plant(|a, _, width, _, _, kind| {
+            if kind == BARK && a.y == GROUND {
+                roots.extend([a - width, a + width]);
+            }
+        });
+        // The camera can retreat well beyond the manual zoom limit as
+        // it follows the departing walker, especially near the horizon.
+        let mut walk = Visit::new(Stone {
+            node: 0, home: SOCKETS[1], rot: Quat::IDENTITY, shape: vec![Vec3::ZERO],
+        }, 1., 0);
+        for aspect in [1040. / 700., 1., 0.46] {
+            for yaw in (0..16).map(|i| TAU * i as f32 / 16.) {
+                let angles = Vec2::new(yaw, PHI.1);
+                let eye = Quat::from_rotation_y(yaw) * Vec3::new(0., PHI.1.cos(), PHI.1.sin());
+                for frame in 0..=83 {
+                    walk.t = frame as f32 * 0.1;
+                    let (at, r) = walk.framing(aspect, DEFAULT_TARGET, ZOOM.1 * 1.17, angles);
+                    for root in &roots {
+                        let depth = r + eye.dot(at - *root);
+                        assert!(depth < NEAR_FAR.y, "tree at {root:?} clipped at t={} depth={depth}", walk.t);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trees_dwarf_the_walker_and_flare_out_beyond_the_width_of_a_campfire_log() {
+        let mut roots = 0;
+        let mut tall = 0;
+        Grove::plant(|a, b, wa, wb, _, kind| {
+            if kind == BARK {
+                if a.y == GROUND {
+                    roots += 1;
+                    assert!(wa.length() > 0.4 && wa.length() > wb.length());
+                }
+                if b.y - GROUND >= 2.5 * 9. {
+                    tall += 1;
+                }
+            }
+        });
+        assert!(roots > 0);
+        assert_eq!(tall, roots);
+    }
+
+    #[test]
+    fn branches_join_the_trunk_and_taper_into_crowns() {
+        let mut bark = Vec::new();
+        let mut crowns = Vec::new();
+        Grove::plant(|a, b, _, wb, _, kind| {
+            if kind == BARK {
+                bark.push((a, b, wb));
+            } else if kind == CROWN {
+                crowns.push(a.lerp(b, 0.5));
+            }
+        });
+        for &(a, b, width) in &bark {
+            assert!(a.y < b.y);
+            assert!(a.y == GROUND || bark.iter().any(|&(_, end, _)| end == a));
+            if !bark.iter().any(|&(start, _, _)| start == b) {
+                assert_eq!(width, Vec3::ZERO);
+                assert!(crowns.iter().any(|p| p.distance(b) < 0.0001));
+            }
+        }
+    }
+}

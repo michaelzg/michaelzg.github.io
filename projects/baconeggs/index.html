@@ -271,7 +271,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=19';
+import init, { App } from './pkg/hearth.js?v=20';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -281,7 +281,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=19') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=20') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -462,9 +462,9 @@ function loadVisitors() {
   camper ??= bytes('./camper.glb?v=7')
     .then(data => app.add_camper(data))
     .catch(error => {
-      firewood.hidden = true;
+      buttons[0].hidden = firewood.hidden = toast.hidden = true;
       app.camper_unavailable();
-      console.warn('No firewood tonight.', error);
+      console.warn('No camper for the hike, firewood or toast.', error);
     });
   breakfast ??= bytes('./toast.glb?v=2')
     .then(data => app.add_toast(data))

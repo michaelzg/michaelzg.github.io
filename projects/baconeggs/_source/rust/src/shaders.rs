@@ -46,6 +46,7 @@ vec3 hash3(vec2 p){
 /// 8 a fractured log (seconds, ash).
 /// 9 toast hand (board or utensil, lifted crust, thumb on crust).
 /// 10 the camper's smile (strength), 11 her hair (swing).
+/// 12 walking trousers (shin and thigh lengths, knee rotation in uLimb).
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
@@ -57,8 +58,25 @@ uniform mat4 uShard[48]; // charcoal::COUNT, only indexed by the broken log mesh
 uniform vec4 uDeform; uniform float uTime; uniform vec2 uWob; uniform vec3 uFlop;
 uniform mat3 uLimb; uniform vec3 uLimbUp;                  // where a limb starts, what it bends toward, where it ends
 vec2 spun(vec2 v, float a){ float c = cos(a), s = sin(a); return vec2(c*v.x - s*v.y, s*v.x + c*v.y); }
+void wrist(inout vec3 p, inout vec3 n, vec3 pivot, vec3 axis){
+  float k = smoothstep(-0.1,0.15,dot(p-pivot,axis));
+  p = mix(p, pivot + uLimb*(p-pivot), k);
+  n = normalize(mix(n, uLimb*n, k));
+}
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 10.5) {
+  if (uDeform.x > 11.5) {
+    // The original trouser tube spans y=1.56..3.81 above the turned
+    // hem. Extend it into the coat and skin it across the moving knee.
+    float shin = uDeform.y, thigh = uDeform.z;
+    float t = max(0., (p.y - 1.56)/2.25);
+    p.y += t * (shin + thigh + 0.32 - 3.81);
+    // Tuck the top ring inside the jacket even at full extension.
+    p.xz *= 1. + 0.25 * smoothstep(shin, shin+thigh-1.1, p.y) - 0.61 * smoothstep(shin+thigh-1., shin+thigh+0.16, p.y);
+    float weight = smoothstep(shin-0.50, shin+0.50, p.y);
+    vec3 knee = vec3(0., shin, 0.);
+    p = mix(p, knee + uLimb*(p-knee), weight);
+    n = normalize(mix(n, uLimb*n, weight));
+  } else if (uDeform.x > 10.5) {
     float swing = uDeform.y*smoothstep(.32, 1.64, -p.y);
     p.xy = spun(p.xy, swing);
     n.xy = spun(n.xy, swing);
@@ -71,6 +89,7 @@ void deform(inout vec3 p, inout vec3 n){
     float board = max(0.,uDeform.y), guide = max(0.,-uDeform.y);
     p += aOpen*board + aGuide*guide + aRelease*uDeform.z + aTouch*uDeform.w;
     n = normalize(n + aOpenN*board + aGuideN*guide + aReleaseN*uDeform.z + aTouchN*uDeform.w);
+    wrist(p,n,vec3(.535,.206,-.116),vec3(1.,0.,0.));
   } else if (uDeform.x > 7.5) {
     mat4 piece = uShard[int(aOpen.x)];
     p = (piece * vec4(p, 1.)).xyz;
@@ -100,6 +119,7 @@ void deform(inout vec3 p, inout vec3 n){
       float clasp=uDeform.w*(1.-smoothstep(-0.19,0.18,p.y))*(1.-smoothstep(1.47,1.64,p.x));
       p.z *= 1.-0.57*clasp;
       p.y += 0.115*clasp*clasp;
+      wrist(p,n,vec3(1.74,.365,-.14),normalize(vec3(1.,.48,-.11)));
     }
     p.z *= uDeform.z; n.z *= uDeform.z;
   } else if (uDeform.x > 5.5) {
@@ -766,6 +786,7 @@ float charcoalShade(vec2 p, vec4 bed, float grit) {
   return (1.-smoothstep(0.17,0.67,length(q)+0.35*grit))*bed.w;
 }
 uniform vec4 uSocket;                          // the gap a stone left: x, z, radius, 1 while it is empty
+uniform float uBootScale;
 uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
 uniform int uPrints; uniform vec4 uSole0; uniform vec4 uSole1; uniform vec2 uLift;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -852,7 +873,7 @@ void main(){
     if (dot(d2, d2) > 2.4) continue;
     float c = cos(k.z), s = sin(k.z), hand = sign(k.w), fresh = abs(k.w);
     mat2 m = mat2(c*hand, s, -s*hand, c);                                // world to print: x across, y toward the toe
-    vec2 q = m*d2 + (t3.xy - 0.5)*0.035, e = m*toFire*0.030;
+    vec2 q = m*d2/uBootScale + (t3.xy - 0.5)*0.035, e = m*toFire*0.030;
     float h = tread(q), up = tread(q + e) - tread(q - e);                // deeper toward the fire: this wall faces away
     float worn = smoothstep(0.0, 0.35, fresh + brush*0.5);
     col = mix(col, col*vec3(0.46, 0.40, 0.50), cut(0.40, h)*worn*0.85);
@@ -916,9 +937,9 @@ void main(){
 // Same screen-door pattern on the coat and ink so the depth buffer sees
 // through both layers when the viewer orbits directly behind the camper.
 const CUTAWAY: &str = r#"
-uniform float uCutaway, uSeated;
+uniform float uCutaway, uOpacity;
 vec4 visitorColor(vec3 col, float dusk){
-  return uSeated > 0. ? vec4(col,uSeated) : fadeGuest(col,dusk);
+  return uOpacity > 0. ? vec4(col,uOpacity) : fadeGuest(col,dusk);
 }
 void cutaway(){
   if (uCutaway > 0. && fract(52.982 * fract(dot(floor(gl_FragCoord.xy),vec2(0.06711,0.00584)))) < uCutaway) discard;
@@ -929,7 +950,7 @@ void cutaway(){
 /// knuckles travels with the fingers as they uncurl toward the fire.
 pub fn camper_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{CUTAWAY}{}", r#"
-uniform float uPart, uWarmth, uOverhead;
+uniform float uPart, uWarmth;
 uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 in vec3 vTint;
@@ -961,7 +982,7 @@ void main(){
       col += vec3(0.32,0.24,0.11)*cut(0.975, dot(n,normalize(eye+l)));
     } else {
       col *= 1.0 - 0.39*vUv.y;
-      if (uSeated >= 0.) {
+      if (uOpacity >= 0.) {
         // Keep the knuckles and curled finger edges legible against the glow.
         vec3 fill = base * (vec3(.58,.32,.37)+vec3(.60,.56,.43)*smoothstep(-.75,.63,dot(n,l)));
         col = mix(col,fill,.56);
@@ -1033,21 +1054,19 @@ void main(){
     }
     col = mix(col, rgb(0xff9c48), rim*max(dot(n,l)+0.18,0.0)*0.76);
   }
-  float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.5,3.2,vW.y));
   cutaway();
-  o = visitorColor(col, dusk*(1. - uOverhead));
+  o = vec4(col, uOpacity);
   oG = vec4(0.);
 }"#)
 }
 
 /// A hiker's boot and what's above it. uPart: 0 leather, 1 sole, 2 lace, 3 brass, 4 wool, 5 cloth. Panels, seams and
-/// stitches are drawn from the same lines visitors.py raises them along. Everything sinks into the night with
-/// distance from the fire, and with height.
+/// stitches are drawn from the same lines visitors.py raises them along.
 pub fn boot_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}",
         r#"
-uniform float uPart; uniform sampler2D uPaint;
+uniform float uPart, uOpacity; uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 float swing(float z){ return -0.075*smoothstep(0.25, 1.35, z) + 0.02*smoothstep(-0.2, 0.5, z); }
 float rise(float z){ return 0.10*pow(smoothstep(0.70, 1.45, z), 1.4); }
@@ -1142,8 +1161,7 @@ void main(){
   col = mix(col, rgb(0x9298c8), cut(0.975, dot(n, normalize(uKeyDir + v)) + 0.02*br)*moon*min(shine, 1.0)*0.40);
   float rim = cut(0.62, 1.0 - max(dot(n, v), 0.0) + 0.05*n1)*smoothstep(0.0, 0.5, dot(n.xz, L.xz));
   col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.60);
-  float far = max(smoothstep(3.7, 8.6, length(vW.xz)), smoothstep(1.5, 3.2, vW.y));
-  o = fadeGuest(col, far); oG = vec4(0.0);
+  o = vec4(col, uOpacity); oG = vec4(0.0);
 }"#
     )
 }
@@ -1366,10 +1384,9 @@ pub fn hull_vs() -> String {
         r#"
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
 uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
-out float vUp;
 void main(){
   vec3 p = aPos, n = aNrm; deform(p, n);
-  vec4 wp = uModel * vec4(p, 1.0); vUp = wp.y;
+  vec4 wp = uModel * vec4(p, 1.0);
   if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*n), normalize(uSmear)));
   vec4 clip = uProj * uView * wp;
   vec2 d = (uProj * vec4(normalize(uNrmMV * n), 0.0)).xy * uRes;
@@ -1386,11 +1403,10 @@ pub fn hull_fs() -> String {
         "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{CUTAWAY}{}",
         r#"
 uniform vec3 uCol; uniform float uDusk;
-in float vUp; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
+layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   cutaway();
-  float far = uDusk > 0. ? max(uDusk, smoothstep(1.5, 3.2, vUp)) : 0.;
-  o = visitorColor(uCol, far);
+  o = visitorColor(uCol, uDusk);
   oG = vec4(0.);
 }"#
     )

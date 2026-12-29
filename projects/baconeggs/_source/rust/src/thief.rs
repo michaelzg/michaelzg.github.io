@@ -76,6 +76,7 @@ pub type Bend = Mat3;
 #[derive(Clone, Copy)]
 pub struct Figure {
     pub body: Mat4,
+    pub feet: Mat4,
     pub head: Mat4,
     /// Its left and right.
     pub ears: [Mat4; 2],
@@ -104,6 +105,7 @@ impl Figure {
         let bend = |a: &Bend, b: &Bend| *a * (1.0 - k) + *b * k;
         Figure {
             body: m(&self.body, &to.body),
+            feet: m(&self.feet, &to.feet),
             head: m(&self.head, &to.head),
             ears: [0, 1].map(|i| m(&self.ears[i], &to.ears[i])),
             arms: [0, 1].map(|i| bend(&self.arms[i], &to.arms[i])),
@@ -304,6 +306,23 @@ impl Raid {
         smooth(0.0, 2.2, elapsed) * (1.0 - smooth(HOME, END - 0.1, self.t))
     }
 
+    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32, view: Vec2) -> (Vec3, f32) {
+        // Give the tail room at the first pause, then close in with the
+        // approaching animal. A tap during the approach preserves the shot.
+        let t = self.scared.as_ref().map_or(self.t, |s| s.time);
+        let near = smooth(CREEP, UP, t);
+        let at = PAUSE.lerp(STAND, near);
+        let points = [
+            at + Vec3::new(-1.32 - 0.88 * near, 1., -1.63 + 0.88 * near),
+            at + Vec3::new(-0.50, 0., -0.35),
+            at + Vec3::new(0.60, 0., 0.60),
+            at + Vec3::new(0.44, 1.98 + 1.04 * near, 0.22),
+        ];
+        let fit = crate::frame_radius(view, aspect, target, points);
+        let k = smooth(0., 0.75, self.wide());
+        (target, radius + k * (fit - radius).max(0.))
+    }
+
     /// How low the flames are burning on that side. He lets them drop, not minding the shop.
     pub fn hush(&self) -> f32 {
         let hush = |t| keys(&[(REACH - 0.6, 0.0), (REACH + 0.4, 1.0), (FLARE + 0.15, 1.0), (YELP, 0.0)], t);
@@ -363,7 +382,7 @@ impl Raid {
         let hop = 0.42 * (PI * (since / 0.34).clamp(0.0, 1.0)).sin() * if fled { 0.0 } else { 1.0 };
         let reachy = smooth(REACH, REACH + 0.6, t) * (1.0 - smooth(LIFT, OUT, t));
         let recoil = if fled { 0.0 } else { 0.12 * smooth(0.0, 0.3, since) };
-        let at = path + Vec3::Y * (0.035 * steps.abs() + hop + 0.05 * reachy)
+        let at = path + Vec3::Y * hop
             + Vec3::X * (-0.10 * p + 0.09 * reachy - recoil);
         let away = smooth(BOLT, BOLT + 0.32, t);
         let yaw = deg(keys(&[(0.0, 64.0), (SHUT, 38.0), (CREEP, 38.0), (CREEP + 0.5, 34.0), (UP, 68.0), (CAUGHT, 68.0), (CAUGHT + 0.1, 60.0), (SNATCH, 60.0), (PULL, 72.0), (YELP, 72.0), (YELP + 0.3, 52.0)], t)) + deg(180.0) * away;
@@ -371,15 +390,17 @@ impl Raid {
         let lean = 0.10 + 0.14 * reachy + 0.42 * (1.0 - rise) + strain * (-0.16 - 0.20 * p) - 0.30 * yelp + breath + 0.10 * smooth(OUT - 0.3, OUT, t) * (1.0 - smooth(SNATCH, PULL, t));
         let roll = 0.06 * steps + 0.05 * strain * (t * 9.0).sin();
         let turn = Quat::from_rotation_y(yaw);
-        let hips = Vec3::Y * 0.40 * SIZE;
         let tilt = turn * Quat::from_rotation_z(roll) * Quat::from_rotation_x(lean);
-        // Crouch through the torso. Keep the toes on the ground as the body leans forward.
-        let crouch = 1.0 - rise;
-        let scale = Vec3::new(1.0, 1.0 - 0.42 * crouch, 1.0) * SIZE;
-        let toes = Vec3::new(0.0, 0.025, 0.61) * scale;
-        let pivot = hips - tilt * hips;
-        let lift = -(pivot + tilt * toes).y * crouch;
-        let body = Mat4::from_scale_rotation_translation(scale, tilt, at + pivot + Vec3::Y * lift);
+        // Only the yelp takes both hind paws off the ground. The original
+        // toe pads in RacBodyFeet stand 0.022 above the model origin.
+        let feet = Mat4::from_scale_rotation_translation(Vec3::splat(SIZE), turn, at - Vec3::Y * (0.022 * SIZE));
+        // Crouch and rise through the haunches. Roll about their forward
+        // or rear edge, keeping them over the paws even in the tug of war.
+        let height = 1. - 0.42 * (1. - rise) + 0.02 * steps.abs() + 0.03 * reachy;
+        let scale = Vec3::new(1., height, 1.) * SIZE;
+        let pivot = Vec3::Y * 0.40 * SIZE;
+        let shift = (pivot - tilt * pivot).with_y(lean.sin() * if lean > 0. { 0.36 } else { -0.18 } * SIZE);
+        let body = Mat4::from_scale_rotation_translation(scale, tilt, at + shift);
         let on = |x: f32, y: f32, z: f32| body.transform_point3(Vec3::new(x, y, z));
 
         // ---- its head: held by a neck that keeps it steadier than the rest of it
@@ -491,6 +512,7 @@ impl Raid {
 
         Figure {
             body,
+            feet,
             head,
             ears,
             arms,
@@ -550,5 +572,65 @@ impl Raid {
             out.push(Cue::Scorch { from: b, to: b.lerp(a, k), ignited: due(FLARE) });
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn orbit_keeps_the_tail_and_hind_paws_in_frame_at_the_pause_and_tug() {
+        let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
+        for t in [SHUT, CREEP, GRAB, 11., YELP + 0.17] {
+            raid.t = t;
+            let f = raid.figure();
+            for yaw in [0., PI * 0.5, PI, PI * 1.5] {
+                let view = Vec2::new(yaw, crate::DEFAULT_PHI);
+                let (center, radius) = raid.framing(1., crate::DEFAULT_TARGET, crate::DEFAULT_RADIUS, view);
+                let eye = center + Mat3::from_rotation_y(yaw)
+                    * Vec3::new(0., view.y.cos(), view.y.sin()) * radius;
+                let vp = Mat4::perspective_rh_gl(crate::camera_fov(1.), 1., crate::NEAR_FAR.x, crate::NEAR_FAR.y)
+                    * Mat4::look_at_rh(eye, center, Vec3::Y);
+                for point in [f.head.transform_point3(Vec3::Y * 0.42), f.feet.w_axis.truncate(), f.tail.z_axis] {
+                    let xy = vp.project_point3(point).truncate();
+                    assert!(xy.abs().max_element() < 0.97, "{t}s at yaw {yaw}: {xy:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hind_paws_stay_under_the_haunches_and_grounded_except_during_the_yelp() {
+        let model = crate::assets::load(include_bytes!("../../../visitors.glb")).unwrap();
+        let feet = model.nodes.iter().find(|n| n.name == "RacBodyFeet").unwrap();
+        let pads = &model.meshes[feet.mesh.unwrap()][0].pos;
+        for tap in [None, Some(1.25), Some(5.98)] {
+            let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
+            if let Some(at) = tap {
+                raid.t = at;
+                assert!(raid.startle());
+            }
+            while raid.t < GONE {
+                let f = raid.figure();
+                let local = f.body.inverse() * f.feet;
+                let mut low = [f32::MAX; 2];
+                let mut overlap = [false; 2];
+                for &p in pads {
+                    let side = usize::from(p[0] > 0.);
+                    low[side] = low[side].min(f.feet.transform_point3(p.into()).y);
+                    // Ellipsoids used by trunk() in raccoon.py for the haunches.
+                    let hip = Vec3::new(0.34 * p[0].signum(), 0.33, 0.13);
+                    let radius = Vec3::new(0.27, 0.34, 0.39);
+                    overlap[side] |= ((local.transform_point3(p.into()) - hip) / radius).length_squared() < 1.;
+                }
+                assert_eq!(overlap, [true; 2], "detached hind foot at {}s", raid.t);
+                for y in low {
+                    let jumping = tap.is_none() && (YELP..YELP + 0.34).contains(&raid.t);
+                    assert!(y >= GROUND - 0.002 && (jumping || y <= GROUND + 0.002), "{}s: {y}", raid.t);
+                }
+                raid.t += 1. / 60.;
+            }
+        }
     }
 }

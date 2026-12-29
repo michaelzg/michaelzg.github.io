@@ -137,6 +137,7 @@ struct Raccoon {
 }
 
 /// How a piece is placed and bent for one draw. `deform` is described with DEFORM in the shaders.
+#[derive(Clone, Copy)]
 struct Pose {
     model: Mat4,
     deform: Vec4,
@@ -299,7 +300,7 @@ impl Arm {
     }
 }
 
-const SOCKETS: [Vec3; 2] = [Vec3::new(-1.97, -0.615, -1.47), Vec3::new(1.95, -0.605, -1.50)];
+const SOCKETS: [Vec3; 2] = [Vec3::new(-1.97, -0.615, -1.87), Vec3::new(1.95, -0.605, -1.50)];
 
 /// Direction of the skillet handle.
 const HANDLE: Vec3 = Vec3::new(-0.94, 0.0, 0.34);
@@ -318,7 +319,27 @@ fn camera_fov(aspect: f32) -> f32 {
     if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) }
 }
 
-const NEAR_FAR: Vec2 = Vec2::new(0.2, 40.0);
+/// Minimum distance along the current orbit that keeps a set of points
+/// inside the frame, leaving extra room above the controls.
+fn frame_radius(angles: Vec2, aspect: f32, target: Vec3, points: impl IntoIterator<Item = Vec3>) -> f32 {
+    let (s, c) = angles.x.sin_cos();
+    let (tilt, height) = angles.y.sin_cos();
+    let eye = Vec3::new(s * tilt, height, c * tilt);
+    let right = Vec3::new(c, 0., -s);
+    let up = eye.cross(right);
+    let tan = (camera_fov(aspect) * 0.5).tan();
+    points.into_iter().map(|point| {
+        let p = point - target;
+        let y = p.dot(up);
+        let vertical = (y / 0.86).max(-y / 0.76);
+        let horizontal = p.dot(right).abs() / (aspect * 0.86);
+        p.dot(eye) + vertical.max(horizontal) / tan
+    }).fold(0., f32::max)
+}
+
+// Wide visitor shots move the eye back well past the manual zoom limit.
+// Leave room beyond the clearing for the roots of the farthest trees.
+const NEAR_FAR: Vec2 = Vec2::new(0.2, 80.0);
 
 /// Seconds a bootprint takes to blow away, and the shader's names for them.
 const PRINT_LIFE: f32 = 55.0;
@@ -1215,11 +1236,15 @@ impl App {
     }
 
     pub fn camper_unavailable(&mut self) {
-        if self.sent_for == Some(firewood::KIND) { self.sent_for = None; }
+        if matches!(self.sent_for, Some(0 | firewood::KIND | toast::KIND)) { self.sent_for = None; }
     }
 
     pub fn add_toast(&mut self, glb: &[u8]) -> Result<(), JsValue> {
-        let kit = camper::load(&self.gl, glb, &toast::PARTS).map_err(err)?;
+        let mut kit = camper::load(&self.gl, glb, &toast::PARTS).map_err(err)?;
+        // Leave room for all fourteen pieces of the camper after the hand.
+        for p in kit.iter_mut().filter(|p| p.part >= 6.) {
+            p.part += firewood::PARTS.len() as f32;
+        }
         let paint = gfx::program(&self.gl, "toast", &shaders::cel_vs(), &shaders::toast_fs()).map_err(err)?;
         self.toast = Some((kit, paint));
         Ok(())
@@ -1800,28 +1825,40 @@ impl App {
     }
 
     fn visit_framing(&self) -> (Vec3, f32) {
-        let Some(v) = &self.visit else { return (self.target, self.radius) };
+        let aspect = self.size.w as f32 / self.size.h as f32;
+        let view = self.angles();
+        let Some(v) = &self.visit else {
+            return tarp::Pull::framing(&self.weather, aspect, self.target, self.radius, view);
+        };
         let k = v.wide();
         if let Guest::Pets(nap) = v {
-            return nap.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
+            return nap.framing(aspect, self.target, self.radius, view);
         }
         if let Guest::Toast(toast) = v {
-            return toast.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
+            return toast.framing(aspect, self.target, self.radius, view);
         }
         if let Guest::Firewood(gift) = v {
-            return gift.framing(self.size.w as f32 / self.size.h as f32, self.target, self.radius);
+            return gift.framing(aspect, self.target, self.radius, view);
         }
         if let Guest::Firefly(reply) = v {
             // A small push in for the two lights. Don't pull someone out of a close-up.
-            let room = (self.size.w as f32 / self.size.h as f32).min(1.0);
+            let room = aspect.min(1.0);
             let closer = (self.radius - 7.2).clamp(0.0, 3.1) * room;
             return (self.target + reply.focus() * k, self.radius - closer * k);
         }
-        let tall = 1.0 - smooth(0.75, 1.25, self.size.w as f32 / self.size.h as f32);
+        let tall = 1.0 - smooth(0.75, 1.25, aspect);
         let right = Vec3::new(self.theta.cos(), 0.0, -self.theta.sin());
         // toward the stone, whichever side of him that is from here
         let side = right.dot(Vec3::X * v.side());
-        (self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k, self.radius * (1.0 + k * (0.17 + 0.27 * tall)))
+        let target = self.target + right * side * k * (0.34 + 0.52 * tall) + Vec3::Y * 0.10 * k;
+        let radius = self.radius * (1.0 + k * (0.17 + 0.27 * tall));
+        if let Guest::Hiker(walk) = v {
+            return walk.framing(aspect, target, radius, view);
+        }
+        if let Guest::Thief(raid) = v {
+            return raid.framing(aspect, target, radius, view);
+        }
+        (target, radius)
     }
 
     fn framing(&self) -> (Vec3, f32) {
@@ -1859,7 +1896,7 @@ impl App {
         self.step_visit(dt);
         let free = self.visit.is_none() && !self.snack_on && !self.refill_on && self.after_flip.is_none()
             && t - self.saute_t > self.toss_dur + 2. && self.pointers.is_empty();
-        let camper_free = !self.camper.is_empty() && !matches!(self.visit, Some(Guest::Firewood(_) | Guest::Toast(_)));
+        let camper_free = !self.camper.is_empty() && self.visit.is_none();
         self.pending_sounds |= self.weather.step(dt, self.theta, free, camper_free);
         self.pending_sounds |= self.rain.step(dt, &mut self.weather, &self.nodes, free);
         let gift = self.visit.as_ref().and_then(Guest::firewood);
@@ -2405,7 +2442,7 @@ impl App {
     }
 
     fn start_hike(&mut self, dir: f32) -> bool {
-        if self.visitors.is_none() || self.visit.is_some() {
+        if self.visitors.is_none() || self.camper.is_empty() || self.visit.is_some() {
             return false;
         }
         let i = self.loose[if dir > 0.0 { 1 } else { 0 }];
@@ -2440,7 +2477,7 @@ impl App {
     fn next_guest(&mut self) {
         let t = self.clock;
         let free = !self.snack_on && !self.refill_on && t - self.saute_t > self.toss_dur + 0.4;
-        if self.visitors.is_none() || !free {
+        if self.visitors.is_none() || !free || (self.weather.setup() && self.weather.sleeve) {
             return;
         }
         let quiet = t - self.saute_t > self.toss_dur + 3.0 && self.pointers.is_empty() && !self.reduced;
@@ -2449,7 +2486,7 @@ impl App {
             None if t > self.next_visit && quiet && !self.weather.opening() => {
                 // Give automatic gifts time to burn. An explicit request can always feed the fire early.
                 let ready = !self.camper.is_empty() && self.beds.iter().all(|b| b.split.is_none_or(|s| s.age >= firewood::LIFE));
-                guest::choose(self.rng.next(), self.last_two, ready, self.toast.is_some(), self.pets.is_some())
+                guest::choose(self.rng.next(), self.last_two, ready, !self.camper.is_empty() && self.toast.is_some(), self.pets.is_some())
             }
             None => return,
         };
@@ -2467,7 +2504,7 @@ impl App {
                 self.begin(Guest::Pets(pets::Nap::new(self.theta, self.phi, self.radius, self.reduced)));
                 true
             }
-            toast::KIND if self.toast.is_some() => {
+            toast::KIND if self.toast.is_some() && !self.camper.is_empty() => {
                 let seed = self.rng.range(-1., 1.);
                 let pause = self.rng.range(-0.29, 0.29);
                 let aspect = self.size.w as f32 / self.size.h as f32;
@@ -2515,7 +2552,7 @@ impl App {
                 Cue::Breath => self.pending_sounds |= sound::BREATH,
                 Cue::Whisper => self.pending_sounds |= sound::WHISPER,
                 Cue::Step { at, along, weight, side } => {
-                    let sole = |z: f32| at + along * z;
+                    let sole = |z: f32| at + along * (z * hiker::SCALE);
                     self.dust.stamp(sole(-0.6), sole(1.25), weight);
                     self.fx.grit(sole(0.4), along, (weight * 12.0) as usize, weight);
                     self.quake = (t, weight.min(1.3));
@@ -2609,12 +2646,13 @@ impl App {
 
     fn follow_hiker(&mut self, v: &Visit, dt: f32) {
         // the bows swing after the boots
-        for (k, f) in v.feet().into_iter().enumerate() {
+        for (k, lace) in self.flop.iter_mut().enumerate() {
+            let f = v.foot(k);
             let at = f.boot.transform_point3(Vec3::new(0.0, 1.2, 0.3));
-            let (x, vel, was) = self.flop[k];
+            let (x, vel, was) = *lace;
             let push = if was == Vec3::ZERO { Vec3::ZERO } else { (f.boot.inverse().transform_vector3((at - was) / dt.max(1e-3))).clamp_length_max(9.0) };
             let vel = (vel + (-x * 190.0 - push * 9.0 + Vec3::Y * 2.0) * dt) * (-6.0 * dt).exp();
-            self.flop[k] = ((x + vel * dt).clamp_length_max(0.17), vel, at);
+            *lace = ((x + vel * dt).clamp_length_max(0.17), vel, at);
         }
         let (p, r) = v.stone();
         let n = &mut self.nodes[v.stone.node];
@@ -2663,23 +2701,23 @@ impl App {
     }
 
     /// Every piece of whoever is here, with its place and its bend.
-    fn cast(&self, feet: Option<&[hiker::Foot; 2]>, figure: Option<&thief::Figure>) -> Vec<(&Piece, Pose)> {
+    fn cast(&self, walker: Option<&hiker::Walker>, figure: Option<&thief::Figure>) -> Vec<(&Piece, Pose)> {
         let mut out = Vec::new();
         let Some(who) = &self.visitors else { return out };
         let rigid = |model: Mat4, deform: Vec4| Pose { model, deform, wob: Vec2::ZERO, flop: Vec3::ZERO, limb: Mat3::IDENTITY };
-        if let Some(feet) = feet {
-            for (k, f) in feet.iter().enumerate() {
+        if let Some(walker) = walker {
+            for (k, f) in walker.feet.iter().enumerate() {
                 for p in &who.boots[f.mirrored as usize] {
                     let lace = if p.part == 2.0 { 1.0 } else { 0.0 };
                     out.push((p, Pose { wob: f.bend, flop: self.flop[k].0, ..rigid(f.boot, Vec4::new(3.0, 0.0, 0.0, lace)) }));
                 }
-                out.extend(who.leg.iter().map(|p| (p, rigid(f.leg, Vec4::ZERO))));
+                out.extend(who.leg.iter().map(|p| (p, walker.legs[k])));
             }
         } else if let Some(f) = figure {
             let r = &who.raccoon;
             let fur = Vec4::new(6.0, 0.030 * f.puff, 0.0, 0.0);
             let of = |p: &Piece| if p.part < 1.5 { fur } else { Vec4::ZERO };
-            out.extend(r.body.iter().map(|p| (p, rigid(f.body, of(p)))));
+            out.extend(r.body.iter().map(|p| (p, rigid(if p.part == 3. { f.feet } else { f.body }, of(p)))));
             out.extend(r.head.iter().map(|p| (p, rigid(f.head, of(p)))));
             for k in 0..2 {
                 out.extend(r.ears[k].iter().map(|p| (p, rigid(f.ears[k], Vec4::ZERO))));
@@ -2690,7 +2728,7 @@ impl App {
         } else if let (Some(v), Some(pair)) = (self.visit.as_ref().and_then(Guest::pets), &self.pets) {
             pair.cast(&self.gl, v, &mut out);
         } else if let (Some(v), Some((kit, _))) = (self.visit.as_ref().and_then(Guest::toast), &self.toast) {
-            v.cast(kit, &mut out);
+            v.cast(kit, &self.camper, &mut out);
         } else if let Some(v) = self.visit.as_ref().and_then(Guest::firewood) {
             v.cast(&self.camper, &mut out);
         }
@@ -2768,23 +2806,37 @@ impl App {
             }
         });
         // Pose the visitor once. The shadows, paint and ink all use the same pose.
-        let feet = self.visit.as_ref().and_then(Guest::hiker).filter(|v| v.walking()).map(Visit::feet);
+        let mut pitch = tarp::Pitch::new(&self.weather);
+        let pulling = pitch.camper(&self.weather).filter(|_| self.visit.is_none());
+        let walker = self.visit.as_ref().and_then(Guest::hiker).and_then(Visit::walker);
         let figure = self.visit.as_ref().and_then(Guest::thief).map(Raid::figure).filter(|f| f.dim < 1.);
         let square = figure.as_ref().map_or(Vec3::X, |f| f.square);
-        let cast = self.cast(feet.as_ref(), figure.as_ref());
+        let mut cast = self.cast(walker.as_ref(), figure.as_ref());
+        // Only the first group uses the boot shader. The jacket, arms and
+        // portrait use the camper materials, sharing depth, ink and shadow.
+        let boots = if let Some(w) = &walker {
+            let count = cast.len();
+            w.cast(&self.camper, &mut cast);
+            count
+        } else { 0 };
+        if let Some(pull) = &pulling {
+            pull.cast(&self.camper, &mut cast);
+        }
         let gift = self.visit.as_ref().and_then(Guest::firewood);
         let toast = self.visit.as_ref().and_then(Guest::toast);
-        let camper = gift.is_some() || toast.is_some();
+        let camper = gift.is_some() || toast.is_some() || walker.is_some() || pulling.is_some();
         let seated = gift.filter(|v| v.seated() > 0.);
         let nap = self.visit.as_ref().and_then(Guest::pets);
         let walk = if let Some(v) = nap {
             Some(light::walk_matrix(v.center()))
         } else if let Some(v) = seated {
             Some(light::walk_matrix(v.shadow_center()))
-        } else if camper && !cast.is_empty() {
-            Some(light::walk_matrix(Vec3::new(0., 0.5, 0.)))
-        } else if let Some([a, b]) = &feet {
-            Some(light::walk_matrix((a.boot.w_axis.truncate() + b.boot.w_axis.truncate()) * 0.5 + Vec3::Y * 0.6))
+        } else if let Some(v) = toast {
+            Some(light::walk_matrix(v.shadow_center()))
+        } else if let Some(pull) = &pulling {
+            Some(light::walk_matrix(pull.shadow_center()))
+        } else if let Some(w) = &walker {
+            Some(light::walk_matrix(w.coat.w_axis.truncate()))
         } else {
             figure.as_ref().map(|f| light::walk_matrix(f.body.w_axis.truncate() + Vec3::new(0.8, 1.0, 0.0)))
         };
@@ -2899,12 +2951,15 @@ impl App {
                             let density = bed.coals.iter().map(|b| smooth(0.56, 2.87, b.time) * (1. - b.age)).fold(0., f32::max);
                             u.v4(name, Vec4::new(n.t.x, n.t.z, n.s.x, density));
                         }
+                        u.f("uBootScale", hiker::SCALE);
                         u.v4("uSocket", self.visit.as_ref().map_or(Vec4::ZERO, |v| v.hiker().map_or(Vec4::ZERO, |v| v.socket()))).i("uPrints", self.prints.len() as i32);
                         for (name, (at, born)) in PRINTS.iter().zip(&self.prints) {
                             let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
                             u.v4(name, at.truncate().extend(at.w * fresh.max(0.01)));
                         }
-                        if let Some([a, b]) = &feet {
+                        if let Some(w) = &walker {
+                            let [a, b] = &w.feet;
+                            u.f("uWalk", w.opacity);
                             u.v4("uSole0", a.sole).v4("uSole1", b.sole).v2("uLift", Vec2::new(a.lift, b.lift));
                         } else if let Some(v) = nap {
                             let [a, b] = v.shadows();
@@ -2912,7 +2967,7 @@ impl App {
                         } else if camper {
                             u.v2("uLift", Vec2::splat(1.));
                         } else if let Some(f) = &figure {
-                            let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
+                            let (at, side) = (f.feet.w_axis.truncate(), f.square * 0.42);
                             let (a, b) = (at - side, at + side);
                             let shadow = Vec4::new(a.x, a.z, b.x, b.z);
                             u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO).f("uWalk", 1. - f.dim);
@@ -2937,7 +2992,12 @@ impl App {
         }
 
         // ---- whoever is passing
-        let fading = seated.is_some_and(|v| v.seated() < 1.);
+        let opacity = walker.as_ref().map(|w| w.opacity)
+            .or_else(|| pulling.as_ref().map(|p| p.opacity))
+            .or_else(|| seated.map(|v| v.seated()))
+            .or_else(|| toast.map(|v| v.opacity()))
+            .unwrap_or(-1.);
+        let fading = opacity > 0. && opacity < 1.;
         if !cast.is_empty() {
             if day > 0. || fading {
                 gl.enable(GL::BLEND);
@@ -2947,16 +3007,16 @@ impl App {
                 pair.paint(gl, v)
             } else if camper {
                 let u = self.p.camper.bind(gl);
-                u.f("uWarmth", gift.map_or(0., |v| v.warmth())).f("uOverhead", 0.)
-                    .f("uSeated", seated.map_or(-1., |v| v.seated())).f("uCutaway", cutaway);
+                u.f("uWarmth", gift.map_or(0., |v| v.warmth()))
+                    .f("uOpacity", opacity).f("uCutaway", cutaway);
                 u
-            } else if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
+            } else { self.p.fur.bind(gl) };
             self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
             if let Some(f) = &figure {
                 u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
             }
-            // Only blend the frontmost surface during the seated fade.
+            // Only blend the frontmost surface while a visitor fades.
             // Otherwise the jacket and scarf show through her face.
             if fading {
                 gl.color_mask(false, false, false, false);
@@ -2967,8 +3027,8 @@ impl App {
                 }
                 gl.color_mask(true, true, true, true);
             }
-            for (p, pose) in &cast {
-                if toast.is_some() && p.part >= 6. { continue; }
+            for (p, pose) in &cast[boots..] {
+                if toast.is_some() && p.part >= toast::FIRST_PROP as f32 { continue; }
                 if camper || nap.is_some() { gl.front_face(pose.winding()); }
                 pose.send(&u);
                 let normal = Mat3::from_mat4(pose.model);
@@ -2979,36 +3039,31 @@ impl App {
             gl.front_face(GL::CCW);
         }
 
+        if boots > 0 {
+            let u = self.p.boot.bind(gl);
+            self.lights(&u, cam, &vp, walk.as_ref(), &sky);
+            u.v3("uSmear", Vec3::ZERO).f("uOpacity", opacity);
+            for (p, pose) in &cast[..boots] {
+                pose.send(&u);
+                u.m3("uNrmMat", &Mat3::from_mat4(pose.model)).f("uPart", p.part);
+                p.mesh.draw(gl, GL::TRIANGLES);
+            }
+        }
+
         if let (Some(v), Some((_, prog))) = (toast, &self.toast) {
             let u = prog.bind(gl);
             self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             v.paint(&u);
-            for (p, pose) in cast.iter().filter(|(p, _)| p.part >= 6.) {
+            for (p, pose) in cast.iter().filter(|(p, _)| p.part >= toast::FIRST_PROP as f32) {
                 gl.front_face(pose.winding());
                 pose.send(&u);
-                u.m3("uNrmMat", &Mat3::from_mat4(pose.model).inverse().transpose()).f("uPart", p.part - 6.);
+                u.m3("uNrmMat", &Mat3::from_mat4(pose.model).inverse().transpose()).f("uPart", p.part - toast::FIRST_PROP as f32);
                 p.mesh.draw(gl, GL::TRIANGLES);
             }
             gl.front_face(GL::CCW);
         }
 
         gl.disable(GL::BLEND);
-        let pitch = tarp::Pitch::new(&self.weather);
-        let pulling = pitch.hand(&self.weather, cam);
-        if let Some(hand) = &pulling {
-            let u = p.camper.bind(gl);
-            self.lights(&u, cam, &vp, None, &sky);
-            u.v3("uSmear", Vec3::ZERO).f("uWarmth", 0.62).f("uOverhead", 1.).f("uSeated", -1.).f("uCutaway", 0.);
-            gl.front_face(hand.winding());
-            hand.send(&u);
-            u.m3("uNrmMat", &Mat3::from_mat4(hand.model));
-            for part in self.camper.iter().filter(|p| p.part < 6.) {
-                u.f("uPart", part.part);
-                part.mesh.draw(gl, GL::TRIANGLES);
-            }
-            gl.front_face(GL::CCW);
-        }
-
         // ---- raw eggs falling in their shells (during a refill)
         if let (false, Some(mi)) = (self.shells.is_empty(), self.shell_mesh) {
             let u = self.p.shell.bind(gl);
@@ -3060,29 +3115,19 @@ impl App {
             }
         }
         u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
-        if let Some(hand) = &pulling {
-            gl.front_face(hand.winding());
-            hand.send(&u);
-            u.m3("uNrmMV", &Mat3::from_mat4(view * hand.model));
-            for part in self.camper.iter().filter(|p| p.part < 6.) {
-                u.f("uWidth", 1.3 * dpr).v3("uCol", srgb(if part.part < 2. { 0x431820 } else { 0x151324 }));
-                part.mesh.draw(gl, GL::TRIANGLES);
-            }
-            gl.front_face(GL::CCW);
-        }
         let raid = figure.as_ref().map(|f| f.dim);
         if (day > 0. || fading) && !cast.is_empty() { gl.enable(GL::BLEND); }
         u.v3("uHorizon", bg).f("uDay", day);
-        u.f("uCutaway", cutaway).f("uSeated", seated.map_or(0., |v| v.seated()));
-        for (p, pose) in &cast {
+        u.f("uCutaway", cutaway).f("uOpacity", opacity);
+        for (i, (p, pose)) in cast.iter().enumerate() {
             // the pen each part is drawn with, and where it fades into the distance
-            let (w, col) = if toast.is_some() && p.part >= 6. {
+            let (w, col) = if toast.is_some() && p.part >= toast::FIRST_PROP as f32 {
                 gl.front_face(pose.winding());
-                toast::INK[p.part as usize - 6]
-            } else if gift.is_some() && p.part >= 6. {
+                toast::INK[p.part as usize - toast::FIRST_PROP]
+            } else if camper && p.part >= 6. {
                 gl.front_face(pose.winding());
                 firewood::INK[p.part as usize - 6]
-            } else if camper {
+            } else if camper && i >= boots {
                 gl.front_face(pose.winding());
                 [(1.42, 0x431820), (0.55, 0x8b4034), (1.9, 0x151324), (1.25, 0x211528), (0.65, 0x3c1e1a), (0.65, 0x120e1c)][p.part as usize]
             } else if nap.is_some() {
@@ -3093,17 +3138,13 @@ impl App {
             } else {
                 [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize]
             };
-            let far = raid.unwrap_or_else(|| {
-                let at = if pose.deform.x == 4.0 { pose.limb.z_axis } else { pose.model.w_axis.truncate() };
-                let dark = if nap.is_some() { pets::DUSK } else { (3.7, 8.6) };
-                smooth(dark.0, dark.1, Vec2::new(at.x, at.z).length()).max(0.001)
-            });
+            let far = nap.map_or(raid.unwrap_or(0.), |v| v.dusk(p.part >= 5.));
             pose.send(&u);
             u.m3("uNrmMV", &Mat3::from_mat4(view * pose.model).inverse().transpose());
             u.f("uWidth", w * dpr).v3("uCol", srgb(col)).f("uDusk", far);
             p.mesh.draw(gl, GL::TRIANGLES);
         }
-        u.f("uCutaway", 0.).f("uSeated", 0.);
+        u.f("uCutaway", 0.).f("uOpacity", 0.);
         gl.front_face(GL::CCW);
         gl.cull_face(GL::BACK);
         gl.disable(GL::BLEND);
@@ -3140,6 +3181,7 @@ impl App {
         gl.enable(GL::BLEND);
         gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
         gl.depth_mask(false);
+        pitch.cutaway(opacity);
         self.tarp.draw(gl, &vp, cam, &self.weather, &pitch, day);
         gl.depth_mask(false);
         self.spray.draw(gl, &self.rain, &sky, &vp, cam, right);

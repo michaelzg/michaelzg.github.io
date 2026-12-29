@@ -4,7 +4,8 @@
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use web_sys::WebGl2RenderingContext as GL;
 
-use crate::{gfx, shaders::HEAD, smooth, weather::Weather, Pose, TAU};
+use crate::camper::{self, Arm};
+use crate::{gfx, Piece, shaders::HEAD, smooth, weather::Weather, Pose, TAU};
 
 pub const HALF: Vec2 = Vec2::new(2.13, 1.73);
 
@@ -29,6 +30,12 @@ impl Pitch {
         Pitch { open: w.cover, low, sway: w.wind.x - 1., show }
     }
 
+    // The back hem can pass directly across the camper's head. Extend
+    // the cutaway over the whole cloth while the figure is in view.
+    pub fn cutaway(&mut self, opacity: f32) {
+        self.show *= 1. - 0.79 * opacity.max(0.);
+    }
+
     // Same corner and hem as in VS. The first bead always forms in the dip.
     pub fn hem(&self, u: f32) -> Vec3 {
         let sag = (0.31 + 0.045 * self.sway) * 4. * u * (1. - u);
@@ -39,41 +46,81 @@ impl Pitch {
         )
     }
 
-    pub fn hand(&self, w: &Weather, cam: Vec3) -> Option<Pose> {
-        if !w.setup() || !w.sleeve {
-            return None;
-        }
+    pub fn camper(&self, w: &Weather) -> Option<Pull> {
+        if !w.setup() || !w.sleeve { return None; }
         let t = w.age;
-        let reach = 1. - smooth(5.2, 8.25, t);
+        let opacity = smooth(6.42, 7.61, t) * (1. - smooth(14.37, 15.55, t));
+        if opacity <= 0. { return None; }
+        let reach = 1. - smooth(6.5, 8.25, t);
         let lift = smooth(13.92, 15., t);
-        let back = smooth(14.18, 16.5, t);
         let open = 0.94 * (1. - smooth(7.64, 8.73, t)) + 0.92 * smooth(13.65, 14.5, t);
-        // When the orbit comes around to the camper's side, the elbow
-        // lifts above the viewer while the fingers stay on the same corner.
-        let eye = w.stage.inverse() * (cam - crate::DEFAULT_TARGET).normalize();
-        if eye.z < -0.10 || eye.y > 0.83 {
-            return None;
-        }
-        let elbow = smooth(0.32, 0.73, eye.x) * (0.33 + 0.31 * eye.y);
-        let turn = w.stage
-            * Quat::from_rotation_z(0.16 * reach - 0.08 * lift + elbow)
-            * Quat::from_rotation_y(-0.25 * self.open)
-            * Quat::from_rotation_x(0.21 + 0.32 * self.open);
-        let grip = self.hem(1.)
-            + Vec3::new(
-                0.14 + 9. * reach + 7. * back,
-                -0.06 + 1.35 * reach + 0.46 * lift + 1.6 * back,
-                0.08 + 0.44 * reach,
-            );
-        let center = Vec3::new(1.08, 0.06, 0.0);
-        let model = Mat4::from_rotation_translation(turn, w.stage * grip - turn * center);
-        Some(Pose {
-            model,
-            deform: Vec4::new(7., open, -1., 1. - smooth(0., 0.31, open)),
-            wob: Vec2::ZERO,
-            flop: Vec3::ZERO,
-            limb: Mat3::IDENTITY,
-        })
+        // Face the back hem. The knees stay put while the shoulders follow
+        // the corner from left to right. Orbiting must not move the wrist.
+        let base = w.stage * Quat::from_rotation_y(crate::PI * 0.5);
+        let seat = Mat4::from_rotation_translation(base, w.stage * SEAT);
+        let coat = seat * Mat4::from_rotation_y(-0.42 + 0.65 * self.open)
+            * Mat4::from_rotation_z(0.34 + 0.09 * (1. - reach) - 0.11 * lift);
+        let head = coat * Mat4::from_translation(Vec3::new(-0.19, 3.22, 0.))
+            * Mat4::from_rotation_y(-0.23 + 0.37 * self.open)
+            * Mat4::from_rotation_z(0.13 - 0.15 * lift);
+        let turn = base * Quat::from_rotation_y(-0.68 + 0.86 * self.open)
+            * Quat::from_rotation_z(0.16 * reach - 0.08 * lift);
+        let grip = self.hem(1.) + Vec3::new(0.14 + 0.91 * reach, -0.06 + 0.55 * reach + 0.46 * lift, 0.08 - 0.6 * reach - 0.54 * lift);
+        let center = Vec3::new(1.08, 0.06, 0.);
+        // Turn about the grip to follow the elbow as the corner crosses
+        // her body. The knuckles stay on the cord through the whole pull.
+        let aim = Arm::reach(coat, -1., w.stage * grip);
+        let along = turn * Vec3::new(1., 0.48, 0.11).normalize();
+        let rotation = Quat::from_rotation_arc(along, aim.forearm.x_axis.truncate().normalize());
+        let turn = Quat::IDENTITY.slerp(rotation, 0.80) * turn;
+        let hand = Mat4::from_scale_rotation_translation(
+            Vec3::splat(camper::GRIP_SCALE), turn, w.stage * grip - turn * (center * camper::GRIP_SCALE),
+        );
+        let grasp = Arm::reach(coat, -1., hand.transform_point3(camper::WRIST.with_z(-camper::WRIST.z)));
+        let rest = Arm::reach(coat, 1., seat.transform_point3(Vec3::new(-1.75, 0.24, 0.99)));
+        let deform = Vec4::new(7., open, -1., 1. - smooth(0., 0.31, open));
+        Some(Pull { seat, coat, head, hand, deform, grasp, rest, opacity })
+    }
+}
+
+// The kneeling camper's ankle and knee pads are 1.18 below her hips.
+const SEAT: Vec3 = Vec3::new(1.79, 0.51, -5.22);
+
+pub struct Pull {
+    seat: Mat4,
+    coat: Mat4,
+    head: Mat4,
+    hand: Mat4,
+    deform: Vec4,
+    grasp: Arm,
+    rest: Arm,
+    pub opacity: f32,
+}
+
+impl Pull {
+    pub fn framing(w: &Weather, aspect: f32, target: Vec3, radius: f32, view: Vec2) -> (Vec3, f32) {
+        if !w.setup() || !w.sleeve { return (target, radius); }
+        let k = smooth(5.2, 6.63, w.age) * (1. - smooth(15.34, 16.5, w.age));
+        let center = w.stage * Vec3::new(0.52, 1.12, -1.8);
+        let bounds = [-1., 1.].into_iter().flat_map(|s| [
+            SEAT + Vec3::new(s * 1.45, 4.15, 0.4),
+            SEAT + Vec3::new(s * 1.3, -1.18, -0.85),
+            Vec3::new(s * 2.5, -0.67, 1.8),
+            Vec3::new(s * 2.2, 3.9, -1.7),
+        ].map(|p| w.stage * p));
+        let wide = crate::frame_radius(view, aspect, center, bounds).max(radius);
+        (target.lerp(center, k), radius + (wide - radius) * k)
+    }
+
+    pub fn shadow_center(&self) -> Vec3 {
+        self.seat.w_axis.truncate() * 0.73
+    }
+
+    pub fn cast<'a>(&self, kit: &'a [Piece], out: &mut Vec<(&'a Piece, Pose)>) {
+        camper::cast_body(kit, out, self.coat, self.head, Some(self.seat),
+            camper::Expression { sway: 0., smile: 0.2, blink: 0. });
+        self.grasp.cast_grip(self.hand, self.deform, kit, kit, out);
+        self.rest.cast(1., kit, out);
     }
 }
 
@@ -174,7 +221,7 @@ const FS: &str = r#"
 uniform sampler2D uPaint;
 uniform vec4 uShape;
 uniform vec3 uEye;
-uniform float uDay;
+uniform float uDay, uRoll;
 in vec3 vLocal, vParam;
 layout(location=0) out vec4 o;
 layout(location=1) out vec4 oG;
@@ -204,7 +251,65 @@ void main() {
   }
   float sight = dot(uEye.xz,vLocal.xz);
   float alpha=uShape.w*(1.-smoothstep(0.09,1.6,sight)*(1.-smoothstep(3.65,4.75,vLocal.y)));
+  // Leave the cord and hem legible during the cutaway.
+  float hem=max(step(0.5,vParam.z),1.-smoothstep(0.018,0.045,p.y));
+  alpha=mix(alpha,sqrt(alpha),hem*uRoll);
   if(alpha<0.005) discard;
   o=vec4(c,alpha);oG=vec4(0.);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{camera_fov, guest::GROUND, DEFAULT_RADIUS, DEFAULT_TARGET};
+
+    #[test]
+    fn both_arms_connect_to_the_same_grounded_camper_as_the_fly_opens() {
+        for angle in [0., 2.81] {
+            let mut w = Weather::new(false);
+            w.select(2, angle);
+            let mut seen = 0;
+            let mut previous: Option<Vec3> = None;
+            for _ in 0..(18 * 60) {
+                w.step(1. / 60., angle, true, true);
+                let pitch = Pitch::new(&w);
+                let Some(pull) = pitch.camper(&w) else { continue };
+                seen += 1;
+                assert!((pull.seat.transform_point3(-1.18 * Vec3::Y).y - GROUND).abs() < 0.001);
+                let wrist = pull.hand.transform_point3(camper::WRIST * Vec3::new(1., 1., -1.));
+                assert!(pull.grasp.forearm.w_axis.truncate().distance(wrist) < 1e-5);
+                if (8.8..13.6).contains(&w.age) {
+                    let corner = w.stage * pitch.hem(1.);
+                    assert!(pull.hand.transform_point3(Vec3::new(1.08, 0.06, 0.)).distance(corner) < 0.18);
+                }
+                for (arm, side) in [(&pull.grasp, -1.), (&pull.rest, 1.)] {
+                    let elbow = arm.upper.w_axis.truncate();
+                    let shoulder = pull.coat.transform_point3(Vec3::new(-0.06, 2.11, 0.94 * side));
+                    assert!(elbow.distance(arm.forearm.transform_point3(Vec3::X * camper::FOREARM)) < 1e-5);
+                    assert!(shoulder.distance(arm.upper.transform_point3(Vec3::X * camper::UPPER)) < 1e-5);
+                    assert!((shoulder.distance(elbow) - camper::UPPER).abs() < 1e-4, "stretch at {} arm {side}", w.age);
+                }
+                let along = pull.hand.transform_vector3(Vec3::new(1., 0.48, 0.11)).normalize();
+                let dot = pull.grasp.forearm.x_axis.truncate().dot(along);
+                assert!(dot > 0.20, "bent wrist at {}s: {dot}", w.age);
+                let elbow = pull.grasp.upper.w_axis.truncate();
+                if let Some(prev) = previous { assert!(elbow.distance(prev) < 0.13, "jump at {}", w.age); }
+                previous = Some(elbow);
+                for aspect in [0.46, 1., 1.8] {
+                    for yaw in [0., 1.5, 3.1, 4.7] {
+                        let view = Vec2::new(yaw, 1.03);
+                        let (target, radius) = Pull::framing(&w, aspect, DEFAULT_TARGET, DEFAULT_RADIUS, view);
+                        let eye = Vec3::new(yaw.sin() * view.y.sin(), view.y.cos(), yaw.cos() * view.y.sin());
+                        let vp = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y)
+                            * Mat4::look_at_rh(target + radius * eye, target, Vec3::Y);
+                        for p in [pull.head.transform_point3(Vec3::Y * 0.83), pull.seat.w_axis.truncate(), elbow, wrist] {
+                            assert!(vp.project_point3(p).abs().max_element() < 1.);
+                        }
+                    }
+                }
+            }
+            assert!(seen > 500);
+        }
+    }
+}

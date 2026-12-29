@@ -10,7 +10,7 @@ use crate::guest::{keys, Cue, Look, GROUND};
 use crate::{assets, gfx, shaders, smooth, sound, Piece, Pose, PI, TAU};
 
 pub const KIND: usize = 5;
-pub const DUSK: (f32, f32) = (4.15, 6.4);
+const DUSK: (f32, f32) = (4.15, 6.4);
 // Head, ear, nose, whiskers and the moving coat, in shader order.
 pub const INK: [(f32, u32); 5] =
     [(1.55, 0x29131e), (1.5, 0x241222), (1.1, 0x120919), (0.36, 0x6e4c52), (1.65, 0x22111e)];
@@ -70,14 +70,25 @@ impl Nap {
         self.pitch * self.wide()
     }
 
-    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32) -> (Vec3, f32) {
+    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32, view: Vec2) -> (Vec3, f32) {
         let k = self.wide();
         let close = if self.reduced { 0. } else { hold(self.t, 8., 13., 25., 29.) };
         let focus = self.center() * 0.44 + Vec3::Y * 0.37;
         // In portrait leave room for the wag until the tails fold in.
         let wide = 1.5 * (1. - smooth(1., 1.25, aspect)) * (k - close);
-        let distance = radius + self.room * k + wide - 0.54 * close;
-        (target.lerp(focus, k) + self.right() * (0.2 * wide), distance.clamp(crate::ZOOM.0, crate::ZOOM.1))
+        let distance = (radius + self.room * k + wide - 0.54 * close).clamp(crate::ZOOM.0, crate::ZOOM.1);
+        let target = target.lerp(focus, k) + self.right() * (0.2 * wide);
+        // Frame the two tails and paws even after orbiting to the side.
+        // Use the endpoints of the wag, not the tip on each frame.
+        let tucked = if self.reduced { 0. } else { hold(self.t, 11., 13., 25., 27.) };
+        let points = [
+            vec3(-2.20 + 0.55 * tucked, 0.9, 0.48),
+            vec3(3.42 - 1.57 * tucked, 0.90, 0.92),
+            vec3(-1.66, 0., 1.04), vec3(1.94, 0., 1.20),
+            vec3(0., 1.75, -0.60),
+        ].map(|p| self.stage.transform_point3(p));
+        let fit = crate::frame_radius(view, aspect, target, points);
+        (target, distance + k * (fit - distance).max(0.))
     }
 
     pub fn center(&self) -> Vec3 {
@@ -123,6 +134,13 @@ impl Nap {
     fn root(&self, dog: bool) -> Mat4 {
         let scale = if dog { vec3(-1.18, 1.18, 1.18) } else { Vec3::splat(0.96) };
         self.stage * Mat4::from_scale(scale) * path(self.t, dog)
+    }
+
+    // Fade each animal as a unit. Measuring every vertex separately leaves
+    // a head or tail behind as the rest of the body crosses the tree line.
+    pub fn dusk(&self, dog: bool) -> f32 {
+        let at = self.root(dog).w_axis;
+        smooth(DUSK.0, DUSK.1, at.x.hypot(at.z))
     }
 
     pub fn shadows(&self) -> [Vec4; 2] {
@@ -310,6 +328,8 @@ impl Pair {
     pub fn cast<'a>(&'a self, gl: &GL, nap: &Nap, out: &mut Vec<(&'a Piece, Pose)>) {
         let rigid = |model| Pose { model, deform: Vec4::ZERO, wob: Vec2::ZERO, flop: Vec3::ZERO, limb: Mat3::IDENTITY };
         for dog in [false, true] {
+            // Omit the depth and shadow passes too when the pet is gone.
+            if nap.dusk(dog) >= 1. { continue; }
             let root = nap.root(dog);
             let animal = Animal::new(nap.t, dog, nap.reduced);
             let body = coat::Coat::pose(&animal, false);
@@ -334,7 +354,7 @@ impl Pair {
     pub fn paint<'a>(&'a self, gl: &'a GL, nap: &Nap) -> gfx::U<'a> {
         let u = self.paint.bind(gl);
         let lids = [false, true].map(|dog| Animal::new(nap.t, dog, nap.reduced).lids);
-        u.v2("uLids", lids.into()).v2("uDusk", Vec2::new(DUSK.0, DUSK.1));
+        u.v2("uLids", lids.into()).v2("uDusk", Vec2::new(nap.dusk(false), nap.dusk(true)));
         u
     }
 }
@@ -348,7 +368,7 @@ mod tests {
     fn the_fire_waits_for_both_visitors_and_reduced_motion_keeps_a_still_view() {
         for (dt, reduced) in [(0.05, false), (1. / 60., true)] {
             let mut visit = Guest::Pets(Nap::new(0.7, 0.84, 8.1, reduced));
-            let shot = |v: &Nap| (v.framing(1.4, DEFAULT_TARGET, 8.1), v.pitch());
+            let shot = |v: &Nap| (v.framing(1.4, DEFAULT_TARGET, 8.1, Vec2::new(0.7, 0.84 + v.pitch())), v.pitch());
             let start = shot(visit.pets().unwrap());
             let mut steps = 0;
             while !visit.over() && visit.time() < 37. {
@@ -392,10 +412,34 @@ mod tests {
     }
 
     #[test]
+    fn each_pet_fades_at_the_tree_line_and_keeps_a_paw_down_through_turns() {
+        let mut nap = Nap::new(PI * 0.5, DEFAULT_PHI, DEFAULT_RADIUS, false);
+        for dog in [false, true] {
+            let mut previous = 1.;
+            for i in 0..=1080 {
+                nap.t = i as f32 / 30.;
+                let dusk = nap.dusk(dog);
+                if i == 0 || i == 1080 { assert_eq!(dusk, 1.); }
+                if nap.t < 6. {
+                    assert!(dusk <= previous);
+                } else if nap.t < 29. {
+                    assert_eq!(dusk, 0.);
+                } else {
+                    assert!(dusk >= previous);
+                }
+                previous = dusk;
+                let pet = Animal::new(nap.t, dog, false);
+                let low = pet.paw(false, -1.).y.min(pet.paw(false, 1.).y);
+                assert!((low - 0.073).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn greeting_and_resting_poses_are_grounded_outside_the_ring_and_in_frame() {
         let template = coat::Coat::pose(&Animal::new(0., false, false), true);
         assert!(template.indices.iter().all(|&i| (i as usize) < template.vertices.len()));
-        for t in [6.2, 6.66, 7.1, 8., 8.5, 16.] {
+        for t in [6.2, 6.66, 7.1, 8., 8.5, 10.5, 16., 28.] {
             for dog in [true, false] {
                 let body = coat::Coat::pose(&Animal::new(t, dog, false), false);
                 assert_eq!(body.vertices.len(), template.vertices.len());
@@ -404,15 +448,16 @@ mod tests {
                 for theta in [0., 0.5 * PI, PI, 1.5 * PI] {
                     let mut nap = Nap::new(theta, DEFAULT_PHI, DEFAULT_RADIUS, false);
                     nap.t = t;
-                    for aspect in [1.78, 1., 0.46] {
-                        let (center, r) = nap.framing(aspect, DEFAULT_TARGET, DEFAULT_RADIUS);
+                    for (aspect, yaw) in [(1.78, theta), (1., theta), (0.46, theta), (0.46, theta + PI * 0.5)] {
+                        let view = Vec2::new(yaw, DEFAULT_PHI);
+                        let (center, r) = nap.framing(aspect, DEFAULT_TARGET, DEFAULT_RADIUS, view);
                         let eye = center
-                            + Mat4::from_rotation_y(theta).transform_vector3(vec3(
+                            + Mat4::from_rotation_y(yaw).transform_vector3(vec3(
                                 0.,
                                 DEFAULT_PHI.cos(),
                                 DEFAULT_PHI.sin(),
                             )) * r;
-                        let vp = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, 0.2, 40.)
+                        let vp = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y)
                             * Mat4::look_at_rh(eye, center, Vec3::Y);
                         let root = nap.root(dog);
                         for v in &body.vertices {

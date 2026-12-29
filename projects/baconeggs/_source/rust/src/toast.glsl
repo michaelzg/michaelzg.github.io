@@ -1,5 +1,5 @@
 // Golden Brown. UV on the slice runs from centre to crust, and down into each air cell.
-uniform float uPart, uSeed, uBoard, uMelt;
+uniform float uPart, uSeed, uBoard, uMelt, uOpacity;
 uniform vec3 uToast, uSpread;
 uniform vec4 uFirst, uSecond, uThird, uBlade;
 uniform sampler2D uPaint;
@@ -112,8 +112,10 @@ vec3 timber(float grain, float moon, float fire){
         vec2 cutFace = vL.xz + vec2(0.01,0.047);
         vec2 radius = vec2(0.733,0.555)*vec2(1.+0.032*uSeed,1.-0.066*uSeed);
         vec2 footprint = pow(abs(cutFace/radius),vec2(3.4));
-        float contact = (1.-smoothstep(0.77,1.86,footprint.x + footprint.y))*uBoard;
-        float thumb = 1.-smoothstep(0.04,0.19,length(vL.xz - vec2(0.805,0.701)));
+        // The utensil tray reuses the board below the level of the fire.
+        float held = step(0.,vW.y);
+        float contact = (1.-smoothstep(0.77,1.86,footprint.x + footprint.y))*uBoard*held;
+        float thumb = (1.-smoothstep(0.04,0.19,length(vL.xz - vec2(0.805,0.701))))*held;
         wood *= mix(vec3(0.55,0.43,0.38),vec3(1.08,1.06,1.),top);
         wood += vec3(0.19,0.083,0.022) * (bevel + 0.53*hair(edge,0.066,0.006));
         wood *= (1.-0.46*groove)*(1.-0.68*contact)*(1.-0.53*thumb);
@@ -159,7 +161,6 @@ void main(){
         if (brass) col *= vec3(1.52,0.73,0.26);
         col += vec3(0.23,0.19,0.17)*cut(0.87,1. - facing);
     }
-    float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.73,3.62,vW.y));
-    o = fadeGuest(col,dusk);
+    o = vec4(col,uOpacity);
     oG = vec4(0.);
 }

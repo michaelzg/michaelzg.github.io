@@ -1,4 +1,4 @@
-//! Someone walks past in the dark, clips a stone out of the ring and never looks back. The fire sees it all, gives
+//! Someone walks past the fire, clips a stone out of the ring and never looks back. The fire sees it all, gives
 //! you a look, then reaches out and puts the stone back.
 //!
 //! Everything here is a function of the time since the visit began, so it can be scrubbed. `lib.rs` asks where the
@@ -7,28 +7,34 @@
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
 use crate::face::Mood;
+use crate::{camper, Piece, Pose};
 use crate::guest::{keys, Cue, Hand, Look, GROUND};
 use crate::{bez, ease_io, ease_out, ease_out_back, smooth, PI, TAU};
 
+/// The boot asset and the stride are in boot space. The upper body is in world units.
+pub const SCALE: f32 = 0.67;
+const SHIN: f32 = 3.15;
+const THIGH: f32 = 3.28;
+const TRACK: f32 = 0.75;
 /// From one foot to the other, and how long each step takes: an unhurried trudge.
 const STRIDE: f32 = 3.3;
 const PACE: f32 = 0.82;
 const SPEED: f32 = STRIDE / PACE;
 /// Share of a step each foot spends on the ground, either side of being straight under the hips.
-const HOLD: f32 = 0.58 * PACE;
+const HOLD: f32 = 0.60 * PACE;
 /// Where the near foot stands before the swing that catches the stone, along the path from there.
 const LAST: f32 = -3.5;
 /// How much further the feet land after the stumble, and how much later the first one does.
 const LURCH: (f32, f32) = (0.35, 0.14);
 /// The path runs a little toward the viewer.
-const SLANT: f32 = 0.40;
+const SLANT: f32 = 0.66;
 /// The boot from ankle to toe, less a little for the angle it is at.
 const TOE: f32 = 1.38;
 /// Where the leg turns in the boot (ANKLE in visitors.py), the ball of the foot, and the ends of the sole.
 const HINGE: Vec3 = Vec3::new(0.0, 0.60, -0.15);
-const BALL: Vec3 = Vec3::new(0.0, 0.0, 0.62);
-const HEEL: Vec3 = Vec3::new(0.0, 0.0, -0.74);
-const TIP: Vec3 = Vec3::new(0.0, 0.09, 1.38);
+const BALL: Vec3 = Vec3::new(0.0, 0.12, 0.62);
+const HEEL: Vec3 = Vec3::new(0.0, 0.0, -0.75);
+const TIP: Vec3 = Vec3::new(0.0, 0.09970, 1.39978);
 
 /// Seconds into the visit when the toe meets the stone. The rest of the beats count from there.
 pub const KICK: f32 = 3.7;
@@ -48,13 +54,36 @@ const END: f32 = 12.2;
 #[derive(Clone, Copy)]
 pub struct Foot {
     pub boot: Mat4,
-    pub leg: Mat4,
     /// How far the toes and the ankle of the boot are bent.
     pub bend: Vec2,
     /// Heel and toe on the ground, for the shadow it throws from the fire.
     pub sole: Vec4,
     pub lift: f32,
     pub mirrored: bool,
+}
+
+fn bent(p: Vec3, toe: f32) -> Vec3 {
+    if p.z < BALL.z { p } else { BALL + Quat::from_rotation_x(-toe) * (p - BALL) }
+}
+
+pub struct Walker {
+    pub feet: [Foot; 2],
+    pub legs: [Pose; 2],
+    pub coat: Mat4,
+    head: Mat4,
+    arms: [camper::Arm; 2],
+    pub opacity: f32,
+    blink: f32,
+    sway: f32,
+}
+
+impl Walker {
+    pub fn cast<'a>(&self, kit: &'a [Piece], out: &mut Vec<(&'a Piece, Pose)>) {
+        camper::cast_body(kit, out, self.coat, self.head, None, camper::Expression { sway: self.sway, smile: 0.15, blink: self.blink });
+        for (arm, side) in self.arms.iter().zip([1., -1.]) {
+            arm.cast(side, kit, out);
+        }
+    }
 }
 
 /// The stone that gets kicked: its place in the ring and its shape.
@@ -122,83 +151,158 @@ impl Visit {
     }
 
     fn point(&self, foot: usize, s: f32) -> Vec3 {
-        let start = self.stone.home - self.along * (TOE + 0.24) - self.across * (0.06 + 0.78 * foot as f32);
-        Vec3::new(start.x, GROUND, start.z) + self.along * s
+        let start = self.stone.home - self.along * (TOE * SCALE + 0.22) - self.across * (0.06 + TRACK * foot as f32);
+        Vec3::new(start.x, GROUND, start.z) + self.along * (s * SCALE)
     }
 
-    pub fn walking(&self) -> bool {
-        self.t < KICK + 3.4
+    // The toe and heel pivot around the planted tread, including the ankle
+    // shift while the boot rolls from one end of the sole to the other.
+    fn roll(pitch: f32, toe: f32) -> f32 {
+        let pivot = if pitch < 0. { HEEL } else { TIP };
+        pivot.z - (Quat::from_rotation_x(pitch) * bent(pivot, toe)).z
     }
 
-    pub fn feet(&self) -> [Foot; 2] {
-        [self.foot(0), self.foot(1)]
-    }
-
-    fn foot(&self, foot: usize) -> Foot {
+    pub fn foot(&self, foot: usize) -> Foot {
         let t = self.t;
         let k = (-4..8).rev().find(|&k| Self::fall(foot, k).1 <= t).unwrap_or(-4);
         let (here, land, leave) = Self::fall(foot, k);
         let trips = foot == 0 && k == 0;
-        // pitch is positive with the toe down
+        // Pitch is positive with the toe down. Measure along the trail in boot space.
         let (s, pitch, toe, clear);
         if t < leave {
             let u = (t - land) / (leave - land);
-            pitch = -0.32 * (1.0 - smooth(0.0, 0.15, u)) + 0.74 * smooth(0.48, 1.02, u).powf(1.2);
+            pitch = -0.32 * (1.0 - smooth(0.0, 0.15, u)) + 0.74 * smooth(0.48, 1., u).powf(1.2);
             toe = (pitch * 0.62).clamp(0.0, 0.45);
-            s = here + BALL.z * (1.0 - pitch.max(0.0).cos());
+            s = here + Self::roll(pitch, toe);
             clear = 0.0;
         } else {
             let (next, lands, _) = Self::fall(foot, k + 1);
             let u = (t - leave) / (lands - leave);
-            let from = here + BALL.z * (1.0 - 0.74f32.cos());
-            let stride = |u: f32| from + (next - from) * (0.35 * u + 0.65 * u * u * (3.0 - 2.0 * u));
+            let from = here + Self::roll(0.74, 0.45);
+            let next = next + Self::roll(-0.32, 0.);
             if trips {
-                // the toe catches: the foot all but stops, then has to be hurried down in front
+                // Catch the toe, then hurry the foot down ahead of the body.
                 let hit = (KICK - leave) / (lands - leave);
                 let free = hit + 0.15;
-                s = if u < hit { from - from * (0.6 * u / hit + 0.4 * (u / hit).powi(2)) } else if u < free { 0.10 * ease_out((u - hit) / 0.15) } else { 0.10 + (next - 0.10) * ease_io(((u - free) / (1.0 - free)).min(1.0)) };
-                pitch = keys(&[(0.0, 0.74), (0.14, 0.82), (hit, 0.24), (hit + 0.07, 0.52), (free + 0.08, 0.34), (0.86, -0.22), (1.0, -0.32)], u);
-                clear = keys(&[(0.0, 0.0), (0.20, 0.15), (hit, 0.07), (free, 0.13), (0.80, 0.46), (1.0, 0.0)], u);
+                s = if u < hit {
+                    from * (1. - (u / hit).powi(2))
+                } else if u < free {
+                    0.10 * ease_out((u - hit) / 0.15)
+                } else {
+                    0.10 + (next - 0.10) * ease_io((u - free) / (1.0 - free))
+                };
+                pitch = keys(&[(0., 0.74), (0.14, 0.82), (hit, 0.24), (hit + 0.07, 0.52), (free + 0.08, 0.34), (0.86, -0.22), (1., -0.32)], u);
+                clear = keys(&[(0., 0.), (hit * 0.6, 0.48), (hit, 0.07), (free, 0.13), (0.80, 0.46), (1., 0.)], u);
             } else {
-                s = stride(u);
-                pitch = keys(&[(0.0, 0.74), (0.16, 0.84), (0.46, 0.36), (0.74, -0.10), (1.0, -0.32)], u);
-                clear = keys(&[(0.0, 0.0), (0.30, 0.17), (0.62, 0.15), (0.84, 0.17), (1.0, 0.0)], u);
+                s = from + (next - from) * smooth(0., 1., u);
+                pitch = keys(&[(0., 0.74), (0.16, 0.84), (0.46, 0.36), (0.74, -0.10), (1., -0.32)], u);
+                clear = keys(&[(0., 0.), (0.30, 0.17), (0.62, 0.15), (0.84, 0.17), (1., 0.)], u);
             }
             toe = 0.45 * (1.0 - smooth(0.0, 0.22, u));
         }
-        // set down on whichever end of the sole is lowest
         let turn = Quat::from_rotation_x(pitch);
-        let tip = BALL + Vec3::Y * 0.12 + Quat::from_rotation_x(-toe) * (TIP - BALL - Vec3::Y * 0.12);
-        let low = [HEEL, BALL, tip].into_iter().map(|p| (turn * p).y).fold(f32::MAX, f32::min);
-        let at = self.point(foot, s) + Vec3::Y * (clear - low);
-        let side = Vec3::Y.cross(self.along);
-        let face = Quat::from_mat3(&Mat3::from_cols(side, Vec3::Y, self.along));
-        let rot = face * turn;
-        let boot = Mat4::from_rotation_translation(rot, at);
-
-        // the leg, from ankle to a knee found between there and the hip
-        let ankle = boot.transform_point3(HINGE);
-        let swing = (t - KICK) * SPEED;
-        let hip = self.point(0, swing) - self.across * (0.39 + if foot == 0 { -0.22 } else { 0.22 })
-            + Vec3::Y * (6.45 + 0.08 * (TAU * (t - KICK) / PACE).cos())
-            + self.along * (0.10 + 0.55 * (smooth(0.0, 0.25, self.beat()) - smooth(0.35, 1.1, self.beat())));
-        let (shin, thigh) = (3.1f32, 3.2f32);
-        let to = hip - ankle;
-        let far = to.length().clamp(1.0, shin + thigh - 0.02);
-        let u = to.normalize();
-        let fore = (self.along - u * self.along.dot(u)).normalize();
-        let c = ((shin * shin + far * far - thigh * thigh) / (2.0 * shin * far)).clamp(-1.0, 1.0);
-        let up = u * c + fore * (1.0 - c * c).sqrt();
-        let ahead = (self.along - up * self.along.dot(up)).normalize();
-        let leg = Mat4::from_rotation_translation(Quat::from_mat3(&Mat3::from_cols(up.cross(ahead), up, ahead)), ankle);
-        // the shaft of the boot gives a little toward the shin
-        let l = rot.inverse() * up;
-        let shaft = (l.z.atan2(l.y) * 0.62).clamp(-0.34, 0.34);
-
-        let (a, b) = (boot.transform_point3(HEEL), boot.transform_point3(TIP));
-        // the model is a left boot; walking right, the foot nearer the fire is the right one
+        // Support points on the bottom edge of BootSole. All but the heel
+        // are beyond the toe flex zone, so they get its full rotation.
+        let low = [HEEL, Vec3::new(0., 0.00157, 0.81649), Vec3::new(0., 0.00806, 0.89563),
+            Vec3::new(0., 0.02029, 0.98110), TIP, Vec3::new(0., 0.11370, 1.42977)]
+            .into_iter().map(|p| (turn * bent(p, toe)).y).fold(f32::MAX, f32::min);
+        let at = self.point(foot, s) + Vec3::Y * ((clear - low) * SCALE);
+        let face = Quat::from_mat3(&Mat3::from_cols(Vec3::Y.cross(self.along), Vec3::Y, self.along));
+        let boot = Mat4::from_scale_rotation_translation(Vec3::splat(SCALE), face * turn, at);
+        let a = boot.transform_point3(HEEL);
+        let b = boot.transform_point3(bent(TIP, toe));
         let mirrored = (foot == 0) == (self.dir > 0.0);
-        Foot { boot, leg, bend: Vec2::new(toe, shaft), sole: Vec4::new(a.x, a.z, b.x, b.z), lift: clear, mirrored }
+        Foot { boot, bend: Vec2::new(toe, 0.), sole: Vec4::new(a.x, a.z, b.x, b.z), lift: clear * SCALE, mirrored }
+    }
+
+    pub fn walker(&self) -> Option<Walker> {
+        let b = self.beat();
+        let phase = PI * (b - LAST / SPEED) / PACE;
+        let stumble = smooth(0., 0.28, b) * (1. - smooth(0.38, 1.14, b));
+        let swing = b * SPEED + 0.42 * stumble + LURCH.0 * smooth(0., 0.84, b);
+        let mut pelvis = self.point(0, swing) - self.across * (TRACK * 0.5 - 0.07 * phase.cos());
+        let opacity = 1. - smooth(5.45, 7.25, pelvis.length());
+        if opacity <= 0. { return None; }
+
+        // Both legs share a pelvis. Lower it on the long recovery step
+        // instead of stretching a thigh or pulling a planted heel off the ground.
+        let mut feet = [self.foot(0), self.foot(1)];
+        let hips = [self.across * 0.41, -self.across * 0.41];
+        pelvis.y += (6.66 + 0.12 * (2. * phase).cos() - 0.19 * stumble) * SCALE;
+        let reach = (SHIN + THIGH - 0.02) * SCALE;
+        for (f, offset) in feet.iter().zip(hips) {
+            let ankle = f.boot.transform_point3(HINGE);
+            let span = (pelvis + offset - ankle).with_y(0.);
+            pelvis.y = pelvis.y.min(ankle.y + (reach * reach - span.length_squared()).sqrt());
+        }
+        let legs = std::array::from_fn(|i| {
+            let f = &mut feet[i];
+            let ankle = f.boot.transform_point3(HINGE);
+            let to = (pelvis + hips[i] - ankle) / SCALE;
+            let axis = to.normalize();
+            let fore = self.along.reject_from_normalized(axis).normalize();
+            let along = (SHIN * SHIN + to.length_squared() - THIGH * THIGH) / (2. * to.length());
+            let knee = axis * along + fore * (SHIN * SHIN - along * along).sqrt();
+            let up = knee.normalize();
+            let ahead = self.along.reject_from_normalized(up).normalize();
+            let shin = Mat3::from_cols(up.cross(ahead), up, ahead);
+            let thigh = shin.transpose() * (to - knee).normalize();
+            let l = f.boot.inverse().transform_vector3(up);
+            f.bend.y = (l.z.atan2(l.y) * 0.62).clamp(-0.34, 0.34);
+            Pose {
+                model: Mat4::from_scale_rotation_translation(Vec3::splat(SCALE), Quat::from_mat3(&shin), ankle),
+                deform: Vec4::new(12., SHIN, THIGH, 0.),
+                limb: Mat3::from_quat(Quat::from_rotation_arc(Vec3::Y, thigh)),
+                wob: Vec2::ZERO, flop: Vec3::ZERO,
+            }
+        });
+
+        // The camper faces local -X. Shoulders counter-rotate against the
+        // stride, arms swing opposite the legs and spread to catch the stumble.
+        let stage = Mat3::from_cols(-self.along, Vec3::Y, Vec3::Y.cross(self.along));
+        let sway = phase.sin() * self.dir;
+        let coat = Mat4::from_translation(pelvis) * Mat4::from_mat3(stage)
+            * Mat4::from_rotation_y(0.10 * sway) * Mat4::from_rotation_z(0.08 + 0.22 * stumble);
+        let nod = 0.17 * smooth(-0.12, 0.14, b) * (1. - smooth(0.22, 0.73, b));
+        let head = coat * Mat4::from_translation(Vec3::new(-0.18, 3.22, 0.))
+            * Mat4::from_rotation_y(-0.08 * sway - self.dir * (0.15 + nod))
+            * Mat4::from_rotation_z(0.05 + nod);
+        let arms = [1., -1.].map(|side| {
+            let swing = -0.36 * side * sway;
+            let shoulder = coat * Mat4::from_translation(Vec3::new(-0.06, 2.11, 0.94 * side))
+                * Mat4::from_rotation_x(-side * (0.12 + 0.51 * stumble))
+                * Mat4::from_rotation_z(PI * 0.5 + 0.19 - swing) * Mat4::from_scale(Vec3::splat(0.88));
+            let upper = shoulder * Mat4::from_translation(-Vec3::X * camper::UPPER);
+            let forearm = upper * Mat4::from_rotation_z(-0.34 - 0.39 * stumble)
+                * Mat4::from_translation(-Vec3::X * camper::FOREARM) * Mat4::from_rotation_x(1.25 * side);
+            camper::Arm::new(forearm, 0.14 + 0.48 * stumble, forearm, upper, Quat::IDENTITY)
+        });
+        let blink = smooth(0., 0.075, b) * (1. - smooth(0.10, 0.22, b));
+        Some(Walker { feet, legs, coat, head, arms, opacity, blink, sway: 0.045 * sway + nod })
+    }
+
+    /// Pull back just for the crossing. Resume the close shot for the repair.
+    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32, angles: Vec2) -> (Vec3, f32) {
+        let k = smooth(0., 1.38, self.t) * (1. - smooth(6.25, 8.25, self.t));
+        if k == 0. { return (target, radius); }
+        // Follow the path, not the bob of the head or the swing of a foot.
+        let path = self.point(0, self.beat() * SPEED) - self.across * (TRACK * 0.5);
+        let crown = path + Vec3::Y * 9.05;
+        // Leave room for the fingers before the camper throws her arms out.
+        // The far arm reaches forward while the near arm swings to the side.
+        let brace = smooth(-1.35, 0.22, self.beat()) * (1. - smooth(0.46, 2.35, self.beat()));
+        let center = (0.48 * path + (self.along * 0.62 - self.across * 0.22) * brace).with_y(3.28);
+        let hands = path + Vec3::Y * 3.45;
+        let trail = hands - self.along * 1.55;
+        let lead = hands + self.along * 1.88;
+        let wide = crate::frame_radius(angles, aspect, center, [
+            crown - self.along * 0.8, crown + self.along * 1.6,
+            path - self.along * 2.1, path + self.along * 2.4,
+            trail - self.across * 1.45, trail + self.across * (1.45 + 1.44 * brace),
+            lead + self.across * 1.45, lead + self.along * (0.73 * brace) - self.across * (1.45 + 1.08 * brace),
+            Vec3::new(0., GROUND, 1.6), Vec3::new(-2., GROUND, 0.), Vec3::new(2., GROUND, 0.),
+        ]).max(5.8 / (crate::camera_fov(aspect) * 0.5).tan()).max(14.25);
+        (target.lerp(center, k), radius + (wide - radius) * k)
     }
 
     // ---------------------------------------------------------------- the stone
@@ -370,7 +474,7 @@ impl Visit {
                     out.push(Cue::Step { at, along: self.along, weight: near * if foot == 0 && k == 1 { 1.9 } else { 1.05 }, side });
                 }
                 if due(leave - 0.02) {
-                    out.push(Cue::Push { at: at + self.along * 0.9, along: self.along });
+                    out.push(Cue::Push { at: at + self.along * (0.9 * SCALE), along: self.along });
                 }
             }
         }
@@ -389,5 +493,200 @@ impl Visit {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{assets, camera_fov, DEFAULT_RADIUS, DEFAULT_TARGET, SOCKETS};
+
+    fn visit(dir: f32) -> Visit {
+        let camp = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let (name, home) = if dir < 0. { ("Stone8", SOCKETS[0]) } else { ("Stone5", SOCKETS[1]) };
+        let n = camp.nodes.iter().find(|n| n.name == name).unwrap();
+        let shape = camp.meshes[n.mesh.unwrap()][0].pos.iter().copied().map(Vec3::from).collect();
+        Visit::new(Stone { node: 0, home, shape, rot: n.r }, dir, 0)
+    }
+
+    fn sole() -> Vec<Vec3> {
+        let file = assets::load(include_bytes!("../../../visitors.glb")).unwrap();
+        let rubber = file.meshes.iter().flatten().find(|p| p.material == "M_Sole").unwrap();
+        rubber.pos.iter().copied().map(Vec3::from).collect()
+    }
+
+    // Match the gradual toe bend in the vertex shader, independently of
+    // the support points used to place each boot.
+    fn vertex(f: &Foot, mut p: Vec3) -> Vec3 {
+        if f.mirrored { p.x = -p.x; }
+        let toe = -f.bend.x * smooth(0.50, 0.78, p.z);
+        f.boot.transform_point3(BALL + Quat::from_rotation_x(toe) * (p - BALL))
+    }
+
+    #[test]
+    fn soles_roll_on_the_earth_without_slipping_or_floating_through_the_stumble() {
+        let sole = sole();
+        let mut v = visit(1.);
+        let mut supports = [0, 0];
+        for tick in 0..=420 {
+            v.t = tick as f32 / 60.;
+            let Some(w) = v.walker() else { continue };
+            assert!(w.feet.iter().any(|f| f.lift == 0.), "airborne at {}", v.t);
+            for (i, f) in w.feet.iter().enumerate() {
+                let low = sole.iter().map(|&p| vertex(f, p).y).fold(f32::MAX, f32::min);
+                assert!((low - GROUND - f.lift).abs() < 0.0021, "t={} foot={i} y={low}", v.t);
+                if f.lift > 0. { continue; }
+                supports[i] += 1;
+                let (s, _, _) = (-4..8).map(|k| Visit::fall(i, k))
+                    .find(|&(_, a, b)| (a..=b).contains(&v.t)).unwrap();
+                let pivot = if f.boot.z_axis.y > 0. { HEEL } else { TIP };
+                let planted = v.point(i, s + pivot.z);
+                let contact = vertex(f, pivot).with_y(GROUND);
+                assert!(planted.distance(contact) < 0.001, "sliding at {}", v.t);
+            }
+        }
+        assert!(supports.into_iter().all(|count| count > 90));
+    }
+
+    #[test]
+    fn sole_meets_the_actual_stone_on_the_kick_cue_in_both_directions() {
+        let sole = sole();
+        for dir in [-1., 1.] {
+            let mut v = visit(dir);
+            let surface: Vec<_> = v.stone.shape.iter().map(|&p| v.stone.home + v.stone.rot * p).collect();
+            for (t, hit) in [(KICK - 0.08, false), (KICK, true)] {
+                v.t = t;
+                let boot = v.foot(0);
+                let gap = sole.iter().filter(|p| p.z > 0.85).map(|&p| {
+                    let toe = vertex(&boot, p);
+                    surface.iter().map(|q| q.distance(toe)).fold(f32::MAX, f32::min)
+                }).fold(f32::MAX, f32::min);
+                assert!(if hit { gap < 0.045 } else { gap > 0.1 }, "dir={dir} t={t} gap={gap}");
+            }
+        }
+    }
+
+    #[test]
+    fn walking_joints_stay_connected_with_forward_knees_and_human_proportions() {
+        for dir in [-1., 1.] {
+            let mut v = visit(dir);
+            let mut poses = 0;
+            for tick in 0..=840 {
+                v.t = tick as f32 / 120.;
+                let Some(w) = v.walker() else { continue };
+                poses += 1;
+                let pelvis = w.coat.w_axis.truncate();
+                let head = w.head.w_axis.truncate();
+                let height = head.y + 0.83 - GROUND;
+                assert!((7.7..9.).contains(&height), "t={} height={height}", v.t);
+                assert!((0.47..0.58).contains(&((pelvis.y - GROUND) / height)));
+                assert!((0.15..0.20).contains(&(2.246 * SCALE / height)));
+                assert!((3.1..3.4).contains(&head.distance(pelvis)));
+                assert_ne!(w.feet[0].mirrored, w.feet[1].mirrored);
+                for (i, side) in [1., -1.].into_iter().enumerate() {
+                    let leg = &w.legs[i];
+                    let ankle = w.feet[i].boot.transform_point3(HINGE);
+                    assert!(ankle.distance(leg.model.w_axis.truncate()) < 1e-5);
+                    let knee = leg.model.transform_point3(Vec3::Y * leg.deform.y);
+                    let hip = knee + leg.model.transform_vector3(leg.limb.y_axis * leg.deform.z);
+                    assert!(hip.distance(pelvis + v.across * (0.41 * side)) < 1e-4, "t={}", v.t);
+                    assert!((knee - ankle.lerp(hip, 0.49)).dot(v.along) > 0.);
+                    let arm = &w.arms[i];
+                    let shoulder = w.coat.transform_point3(Vec3::new(-0.06, 2.11, 0.94 * side));
+                    assert!(arm.upper.transform_point3(Vec3::X * camper::UPPER).distance(shoulder) < 1e-5);
+                    assert!(arm.forearm.transform_point3(Vec3::X * camper::FOREARM).distance(arm.upper.w_axis.truncate()) < 1e-5);
+                    assert!(arm.cuff.transform_point3(camper::WRIST).distance(arm.hand.w_axis.truncate()) < 0.06);
+                }
+            }
+            assert!(poses > 480);
+        }
+    }
+
+    // Bound both free-hand shapes including the nails. Testing the outer
+    // corners at full size also covers the smaller hands used in the scene.
+    fn fingertips() -> [Vec3; 4] {
+        let file = gltf::Gltf::from_slice(include_bytes!("../../../camper.glb")).unwrap();
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(f32::MIN);
+        for prim in file.meshes().flat_map(|m| m.primitives()) {
+            if !matches!(prim.material().name(), Some("M_Skin" | "M_Nail")) { continue; }
+            let read = prim.reader(|_| file.blob.as_deref());
+            for (delta, ..) in read.read_morph_targets().skip(2) {
+                for (p, d) in read.read_positions().unwrap().zip(delta.unwrap()) {
+                    let point = Vec3::from(p) + Vec3::from(d);
+                    lo = lo.min(point);
+                    hi = hi.max(point);
+                }
+            }
+        }
+        assert!(lo.x < -1.);
+        [lo, lo.with_y(hi.y), lo.with_z(hi.z), hi.with_x(lo.x)]
+    }
+
+    #[test]
+    fn full_crossing_fits_phone_square_and_wide_orbits_then_releases_the_camera() {
+        let tips = fingertips();
+        for dir in [-1., 1.] {
+            let mut v = visit(dir);
+            for tick in 0..=180 {
+                v.t = tick as f32 * 0.05;
+                let Some(w) = v.walker() else {
+                    if tick == 0 || tick == 180 {
+                        assert_eq!(v.framing(0.4, DEFAULT_TARGET, DEFAULT_RADIUS, Vec2::Y), (DEFAULT_TARGET, DEFAULT_RADIUS));
+                    }
+                    continue;
+                };
+                let mut points = vec![w.head.transform_point3(Vec3::Y * 0.83), w.head.transform_point3(-Vec3::X * 0.72)];
+                for (arm, side) in w.arms.iter().zip([1., -1.]) {
+                    points.push(arm.palm());
+                    points.extend(tips.map(|p| arm.hand.transform_point3(p.with_z(p.z * side) / camper::FREE_SCALE)));
+                }
+                points.extend(w.feet.iter().flat_map(|f| [vertex(f, HEEL), vertex(f, TIP)]));
+                for aspect in [0.4, 375. / 840., 400. / 844., 1., 1.78] {
+                    let proj = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y);
+                    for yaw in (0..16).map(|i| TAU * i as f32 / 16.) {
+                        for pitch in [0.4f32, 0.72, 1.03, 1.36] {
+                            let eye = Vec3::new(yaw.sin() * pitch.sin(), pitch.cos(), yaw.cos() * pitch.sin());
+                            let (at, r) = v.framing(aspect, DEFAULT_TARGET, DEFAULT_RADIUS, Vec2::new(yaw, pitch));
+                            let vp = proj * Mat4::look_at_rh(at + r * eye, at, Vec3::Y);
+                            for &point in &points {
+                                let clip = vp.project_point3(point);
+                                assert!(clip.x.abs() < 0.96 && clip.abs().max_element() < 1.,
+                                    "t={} dir={dir} aspect={aspect} yaw={yaw} pitch={pitch} clip={clip}", v.t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neighboring_stones_clear_the_boot_path() {
+        let camp = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        for dir in [-1., 1.] {
+            let mut v = visit(dir);
+            for n in camp.nodes.iter().filter(|n| n.name.starts_with("Stone") && !matches!(n.name.as_str(), "Stone5" | "Stone8")) {
+                let shape = &camp.meshes[n.mesh.unwrap()][0].pos;
+                for tick in 240..=580 {
+                    v.t = tick as f32 / 120.;
+                    for foot in [0, 1] {
+                        let f = v.foot(foot);
+                        if n.t.distance(f.boot.w_axis.truncate()) > 1.7 { continue; }
+                        let inverse = f.boot.inverse();
+                        for p in shape {
+                            let at = inverse.transform_point3(n.t + n.r * (Vec3::from(*p) * n.s));
+                            let toe = f.bend.x * smooth(0.5, 0.78, at.z);
+                            let local = BALL + Quat::from_rotation_x(toe) * (at - BALL);
+                            // Inner tread envelope, excluding the rounded edge and raised toe.
+                            let width = if local.z > 0.45 { 0.37 } else { 0.29 };
+                            let down = local.y - 0.1 * smooth(0.7, 1.45, local.z);
+                            let inside = (width - local.x.abs()).min(local.z + 0.69).min(1.32 - local.z).min(down);
+                            assert!(inside <= 0., "{} inside boot {foot} at {} going {dir}", n.name, v.t);
+                        }
+                    }
+                }
+            }
+        }
     }
 }

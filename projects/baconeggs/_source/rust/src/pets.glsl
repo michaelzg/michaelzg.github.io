@@ -8,6 +8,8 @@ in vec2 vUv;
 
 void main() {
   bool dog = uPart >= 5.;
+  float dusk = dog ? uDusk.y : uDusk.x;
+  if (dusk >= 1.) discard;
   float part = mod(uPart, 5.);
   vec3 n = normalize(vN), v = normalize(uCam-vW);
   vec3 L = uFirePos + vec3(0.,0.54,0.) - vW;
@@ -112,6 +114,6 @@ void main() {
   col = mix(col,rgb(0xffc07c),shine*cut(0.94,dot(n,normalize(L+v)))*reach);
   float rim = cut(0.64,1.-max(dot(n,v),0.)+0.12*torn)*smoothstep(0.,0.48,dot(n,L));
   col = mix(col,rgb(0xff9839)*uFire,0.76*rim*reach*(1.-eye));
-  o = fadeGuest(col,smoothstep(uDusk.x,uDusk.y,length(vW.xz)));
+  o = fadeGuest(col,dusk);
   oG = vec4(0.);
 }

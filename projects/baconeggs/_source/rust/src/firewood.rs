@@ -3,6 +3,7 @@
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 
+use crate::camper::{self, Arm, FOREARM, UPPER};
 use crate::charcoal::{Batch, Impact, Timber};
 use crate::face::{Expr, Mood};
 use crate::guest::{keys, Cue, Hand, Look};
@@ -28,25 +29,8 @@ pub const INK: [(f32, u32); PARTS.len()] = [
 ];
 
 const HIP: Vec3 = Vec3::new(5.94, 0.51, 0.84);
-const FOREARM: f32 = 1.48;
-const UPPER: f32 = 1.68;
-const WRIST: Vec3 = Vec3::new(1.74, 0.365, -0.14);
-
-struct WarmingArm {
-    hand: Mat4,
-    open: f32,
-    forearm: Mat4,
-    upper: Mat4,
-    cuff: Mat4,
-    bend: Quat,
-}
-
-impl WarmingArm {
-    fn palm(&self) -> Vec3 {
-        self.hand.transform_point3(Vec3::new(-0.27, 0.018, 0.))
-    }
-}
-
+// Kneel alongside the wood for the lift, with the nearer knee clear of the split.
+const BRACE: Vec3 = Vec3::new(5.52, HIP.y, 2.12);
 // Intersect spheres around the wrist and shoulder, choosing the elbow
 // below and outside the chest. The two padded sections never scale.
 fn elbow(wrist: Vec3, shoulder: Vec3, side: f32) -> Vec3 {
@@ -308,32 +292,65 @@ impl Gift {
         if self.reduced { 0. } else { hold(self.t, 14.58, 17.14, 19.48, 22.20) }
     }
 
-    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32) -> (Vec3, f32) {
-        let k = self.two_shot();
-        let room = if aspect < 1. { 11.35 } else { crate::DEFAULT_RADIUS };
-        let extra = 1.48 + 0.52 * (1. - smooth(1., 1.65, aspect));
-        let room = room + extra.min(crate::ZOOM.1 - room) * k;
-        let pull = (room - self.start_radius).max(0.) * self.wide();
-        // Raise the framing a little ahead of the pan as the camper sits up.
-        let rise = if self.reduced { 0. } else { hold(self.t, 14.46, 16.17, 20.56, 22.30) };
-        let focus = self.palms * Vec3::new(0.11 * self.wide() + 1.91 * k, 1.29 * rise - 0.45 * k, 0.);
-        (target + focus, (radius + pull).min(crate::ZOOM.1))
+    pub fn framing(&self, aspect: f32, target: Vec3, radius: f32, view: Vec2) -> (Vec3, f32) {
+        // Fit both the fire and the whole kneeling figure, even if the viewer
+        // orbits behind her. With reduced motion one still shot covers both poses.
+        let lift = hold(self.t, 1.38, 3.92, 11.87, 13.45);
+        let warm = hold(self.t, 13.45, 14.86, 21.20, 23.30);
+        let k = if self.reduced { 1. } else { lift + warm };
+        let carrying = self.lift_stage();
+        let warm_seat = self.palms * HIP;
+        let lift_seat = carrying * BRACE;
+        let hips = if self.reduced { warm_seat.lerp(lift_seat, 0.5) } else if lift > 0. { lift_seat } else { warm_seat };
+        let focus = (hips * 0.37).with_y(0.94);
+        let bounds = |stage: Mat3, hips: Vec3| {
+            [-1., 1.].into_iter().flat_map(move |side| {
+                // Boots, knees, shoulders and the sweep of her head as she bends.
+                [
+                    Vec3::new(0.9, -1.18, side),
+                    Vec3::new(-2.4, -1.18, 1.2 * side),
+                    Vec3::new(0.9, 2.3, 1.85 * side),
+                    Vec3::new(0.2, 4.1, 0.84 * side),
+                    Vec3::new(-2.0, 3.9, 0.84 * side),
+                    Vec3::new(-3.1, 2.5, 0.84 * side),
+                ].map(|p| stage * (hips + p))
+            })
+        };
+        let fire = [-1., 1.].into_iter().flat_map(|side| [
+            Vec3::new(2.4 * side, -0.59, 0.),
+            Vec3::new(0., -0.59, 2.2 * side),
+            Vec3::new(1.5 * side, 1.45, 0.),
+        ]);
+        let points = fire.chain(bounds(carrying, BRACE).filter(|_| self.reduced || lift > 0.))
+            .chain(bounds(self.palms, HIP).filter(|_| self.reduced || warm > 0.));
+        let fit = crate::frame_radius(view, aspect, target + focus, points);
+        let room = (crate::DEFAULT_RADIUS - self.start_radius).max(0.) * self.wide();
+        let pull = (fit - radius - room).max(0.);
+        (target + focus * k, radius + room + pull * k)
     }
 
     pub fn seated(&self) -> f32 {
-        hold(self.beat(), 15.02, 16.49, 19.78, 21.18)
+        let t = self.beat();
+        hold(t, 4., 4.62, 11.12, 11.83) + hold(t, 15.02, 16.49, 19.78, 21.18)
+    }
+
+    fn lift_stage(&self) -> Mat3 {
+        Mat3::from_quat(self.split.stage) * Mat3::from_diagonal(Vec3::new(self.entry, 1., 1.))
+    }
+
+    fn hips(&self) -> Vec3 {
+        if self.beat() < 13. { self.lift_stage() * BRACE } else { self.palms * HIP }
     }
 
     pub fn shadow_center(&self) -> Vec3 {
-        self.palms * (HIP * 0.5)
+        self.hips() * 0.61 + Vec3::Y * 0.69
     }
 
     pub fn cutaway(&self, camera: Vec3) -> f32 {
         // An orbit behind the camper would put the coat between the eye
-        // and the fire. Keep the feet planted and cut away like the tarp.
-        let eye = self.palms.transpose() * camera;
-        let behind = Vec2::new(eye.x, eye.z).normalize_or_zero().dot(Vec2::new(HIP.x, HIP.z).normalize());
-        smooth(0.78, 0.93, behind) * (1. - smooth(0.64, 0.84, eye.normalize().y))
+        // and the fire. Thin the whole silhouette together and keep both visible.
+        let behind = camera.with_y(0.).normalize_or_zero().dot(self.hips().with_y(0.).normalize());
+        0.5 * smooth(0.78, 0.93, behind) * (1. - smooth(0.64, 0.84, camera.normalize().y))
     }
 
     pub fn turn(&self) -> f32 {
@@ -502,7 +519,7 @@ impl Gift {
         }
         let x = keys(
             &[
-                (4., 10.),
+                (4.65, 4.22),
                 (5.7, 3.04),
                 (6.84, 2.12),
                 (7.24, 2.03),
@@ -514,29 +531,40 @@ impl Gift {
             t,
         );
         let z = keys(
-            &[(4., 0.22), (6.73, 0.53), (7.61, 0.28), (8.36, 0.082), (TOUCH, 0.012), (9.75, 0.01), (10.26, 0.)],
+            &[(4.65, -0.58), (6.73, 0.53), (7.61, 0.28), (8.36, 0.082), (TOUCH, 0.012), (9.75, 0.01), (10.26, 0.)],
             t,
         );
         let a = smooth(7.10, 8.41, t);
         let fall = ((t - TOUCH) / (DOWN - TOUCH)).clamp(0., 1.);
-        let pitch = (0.045 + 0.147 * (1. - a)) * (1. - fall * fall);
+        // Pick up the split from the earth beside her knee before turning
+        // it across the stones. The grip stays rigid through first contact.
+        let lift = smooth(4.50, 5.43, t);
+        let pitch = (0.045 + 0.147 * (1. - a)) * (1. - fall * fall) * lift;
         let bounce = (t - DOWN).max(0.);
         let rebound =
             (bounce * 17.).sin().abs() * (-6.5 * bounce).exp() * (1. - smooth(9.86, 10.26, t)) * self.motion();
         // The stone at the left end of the front bed stands a little taller.
         let rim = if self.entry < 0. && self.slot == 0 { 0.175 * hold(t, 7.48, 8.13, 8.51, TOUCH) } else { 0. };
-        let y = rim
+        let y = rim + 0.21 * hold(t, 5.62, 6.39, 7.85, 8.38)
             + 1.39 * pitch
             + 0.046 * rebound
-            + 0.059 * (1. - smooth(8.42, TOUCH, t))
-            + (1. - a) * (0.34 + 0.26 * (1. - smooth(4., 6.84, t)));
-        let roll = keys(&[(4., -0.19), (6.94, 0.08), (TOUCH, -0.25), (DOWN, 0.066), (9.85, -0.012), (10.26, 0.)], t);
-        let yaw = keys(&[(4., 0.18), (6.8, 0.32), (8.22, -0.036), (8.84, 0.005), (9.62, 0.026), (10.26, 0.)], t);
+            + 0.059 * (1. - smooth(8.42, TOUCH, t)) * lift
+            + (1. - a) * (0.34 + 0.42 * (1. - smooth(5.43, 6.84, t))) * lift;
+        let roll = keys(&[(4.5, 0.), (5.43, -0.19), (6.94, 0.08), (TOUCH, -0.25), (DOWN, 0.066), (9.85, -0.012), (10.26, 0.)], t);
+        let yaw = keys(&[(4.5, 0.), (6.8, 0.32), (8.22, -0.036), (8.84, 0.005), (9.62, 0.026), (10.26, 0.)], t);
         self.split.seat()
             * Mat4::from_translation(Vec3::new(x * self.entry, y, z))
             * Mat4::from_rotation_y(yaw * self.entry)
             * Mat4::from_rotation_z((pitch + 0.018 * rebound) * self.entry)
             * Mat4::from_rotation_x(roll)
+    }
+
+    // Grip the split just inside the end. Let the thumb span its actual
+    // diameter until release, then relax it with the rest of the fingers.
+    fn log_grip(open: f32) -> Mat4 {
+        let center = Vec3::new(1.32, 0.10, 0.);
+        let scale = Vec3::new(camper::GRIP_SCALE, 0.78, SIZE - 0.18 * open);
+        Mat4::from_translation(center - center * scale) * Mat4::from_scale(scale)
     }
 
     /// The wrist and cuff share the wood's transform until the fingers open.
@@ -546,9 +574,9 @@ impl Gift {
             let open = smooth(9.39, 10.13, t);
             let lift = smooth(9.43, 10.48, t);
             let back = smooth(10., 11.83, t);
-            let d = Vec3::new(0.28 * open + 9. * back, 0.41 * lift + 1.26 * back, 0.12 * lift);
+            let d = Vec3::new(0.28 * open + 2.02 * back, 0.41 * lift + 0.94 * back, 0.12 * lift);
             let end = Mat4::from_scale(Vec3::new(self.entry, 1., 1.));
-            return Some((self.log() * end * Mat4::from_translation(d) * Mat4::from_rotation_z(-0.13 * lift), open));
+            return Some((self.log() * end * Mat4::from_translation(d) * Mat4::from_rotation_z(-0.13 * lift) * Self::log_grip(open), open));
         }
         None
     }
@@ -566,7 +594,7 @@ impl Gift {
 
     // Aim the forearm first. The wrist hinges in its own plane, so turning
     // the palm toward the heat also turns the thumb and the knit cuff.
-    fn warming_arm(&self, side: f32) -> WarmingArm {
+    fn warming_arm(&self, side: f32) -> Arm {
         let t = self.beat() - if side < 0. { 0.14 } else { 0. };
         let reach = hold(t, 15.55, 17.30, 19.21, 20.62);
         let settle = hold(t, 17.02, 17.71, 18.54, 19.09);
@@ -591,23 +619,34 @@ impl Gift {
         let extension = -0.06 + 0.39 * reach + 0.11 * lift - 0.025 * side;
         let hand = forearm * Mat4::from_rotation_z(-extension);
         let open = 0.15 + 0.80 * hold(t, 15.78, 17.14, 19.13, 20.26) - 0.23 * lift + 0.04 * side * settle;
-        // The original cuff is in log space (WRIST and ALONG in camper.py).
-        let cuff = forearm * Mat4::from_translation(Vec3::X * 0.052) * Mat4::from_scale(Vec3::splat(0.81))
-            * Mat4::from_quat(Quat::from_rotation_arc(Vec3::new(1., 0.48, -0.11).normalize(), Vec3::X))
-            * Mat4::from_translation(-WRIST);
-        WarmingArm { hand, open, forearm, upper, cuff, bend: Quat::from_rotation_z(extension) }
+        Arm::new(hand, open, forearm, upper, Quat::from_rotation_z(extension))
+    }
+
+    fn lifting(&self, hand: Mat4) -> (Mat4, Mat4, [Arm; 2]) {
+        let t = self.beat();
+        let stage = Mat4::from_mat3(self.lift_stage());
+        let lean = hold(t, 6.85, 8.64, 10.06, 11.73);
+        let bend = 0.21 + 0.66 * lean;
+        let coat = Mat4::from_rotation_translation(Quat::from_rotation_z(bend), BRACE);
+        let head = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(0.07 - 0.20 * lean) * Quat::from_rotation_z(0.40 + 0.12 * lean),
+            coat.transform_point3(Vec3::new(-0.18, 3.19, 0.)),
+        );
+        let coat = stage * coat;
+        let grip = Arm::reach(coat, -1., hand.transform_point3(camper::WRIST));
+        let rest = Arm::reach(coat, 1., stage.transform_point3(Vec3::new(3.92 - 0.60 * lean, 1.04 - 0.16 * lean, 3.05)));
+        (coat, stage * head, [grip, rest])
     }
 
     pub fn cast<'a>(&self, kit: &'a [Piece], out: &mut Vec<(&'a Piece, Pose)>) {
-        let rigid = |model| Pose {
-            model, deform: Vec4::ZERO, wob: Vec2::ZERO, flop: Vec3::ZERO, limb: Mat3::IDENTITY,
-        };
-        if self.seated() == 0. {
-            if let Some((model, open)) = self.delivery() {
-                for p in kit.iter().filter(|p| p.part < 6.) {
-                    out.push((p, Pose { deform: Vec4::new(7., open, 1., 0.), ..rigid(model) }));
-                }
-            }
+        if self.seated() == 0. { return; }
+        if let Some((hand, open)) = self.delivery() {
+            let (coat, head, [grip, rest]) = self.lifting(hand);
+            let legs = Mat4::from_mat3(self.lift_stage()) * Mat4::from_translation(BRACE);
+            camper::cast_body(kit, out, coat, head, Some(legs),
+                camper::Expression { sway: 0.04, smile: 0.22, blink: self.blink() });
+            grip.cast_grip(hand, Vec4::new(7., open, 1., 0.), kit, kit, out);
+            rest.cast(1., kit, out);
             return;
         }
 
@@ -626,35 +665,10 @@ impl Gift {
                 * Quat::from_rotation_x(0.08 * smile * self.motion()),
             coat.transform_point3(Vec3::new(-0.11 - 0.12 * upright, 3.15 + 0.07 * upright, 0.)),
         );
-        for p in kit.iter().filter(|p| p.part >= 8.) {
-            let pose = match p.part as usize {
-                8..=10 => coat,
-                11..=12 => Mat4::from_translation(HIP),
-                _ => head,
-            };
-            let mut pose = rigid(stage * pose);
-            if p.part == 14. {
-                pose.deform = Vec4::new(11., sway - 0.13 * nod, 0., 0.);
-            } else if p.part == 13. {
-                pose.deform = Vec4::new(10., 0.22 + 0.78 * smile, self.blink(), 0.);
-            } else if p.part == 15. || p.part == 18. {
-                pose.deform = Vec4::new(10., self.blink(), 0., 0.);
-            }
-            out.push((p, pose));
-        }
-
+        camper::cast_body(kit, out, stage * coat, stage * head, Some(stage * Mat4::from_translation(HIP)),
+            camper::Expression { sway: sway - 0.13 * nod, smile: 0.22 + 0.78 * smile, blink: self.blink() });
         for side in [1., -1.] {
-            let WarmingArm { hand, open, forearm, upper, cuff, bend } = self.warming_arm(side);
-            for p in kit {
-                let pose = match p.part as usize {
-                    0 | 1 => Pose { deform: Vec4::new(7., open, side, -1.), limb: Mat3::from_quat(bend), ..rigid(hand) },
-                    3 | 4 => rigid(cuff),
-                    6 => rigid(forearm),
-                    7 => rigid(upper),
-                    _ => continue,
-                };
-                out.push((p, pose));
-            }
+            self.warming_arm(side).cast(side, kit, out);
         }
     }
 
@@ -773,7 +787,7 @@ mod tests {
             for i in 50..=93 {
                 v.t = i as f32 * 0.1;
                 let end = Mat4::from_scale(Vec3::new(v.entry, 1., 1.));
-                assert_eq!(v.delivery(), Some((v.log() * end, 0.)));
+                assert_eq!(v.delivery(), Some((v.log() * end * Gift::log_grip(0.), 0.)));
             }
             let mut before = 0.;
             for t in [8.8, 13.3, 14., 18.42] {
@@ -847,17 +861,18 @@ mod tests {
     }
 
     #[test]
-    fn warming_hand_shapes_fit_the_forearm() {
-        let file = gltf::Gltf::from_slice(include_bytes!("../../../camper.glb")).unwrap();
-        let skin = file.meshes().flat_map(|m| m.primitives()).find(|p| p.material().name() == Some("M_Skin")).unwrap();
-        let read = skin.reader(|_| file.blob.as_deref());
-        // The last two keys are in wrist space, with the fingers pointing
-        // along -X. Check the exported geometry, including the rounded tips.
-        let mut shapes = read.read_morph_targets().skip(2);
-        for pose in ["rest", "warm"] {
-            let deltas = shapes.next().unwrap().0.unwrap();
-            let reach = read.read_positions().unwrap().zip(deltas).map(|(p, d)| -p[0] - d[0]).fold(0., f32::max);
-            assert!((0.63..0.79).contains(&(reach / FOREARM)), "{pose} hand reaches {reach}");
+    fn delivery_and_warming_hand_shapes_fit_the_forearm() {
+        let [grip, open, release, rest, warm] = camper::hand_shapes(include_bytes!("../../../camper.glb"));
+        let gift = Gift::new(0., 1.03, 10.5, 1.78, 0., 0., false);
+        for (t, pose) in [(0., grip), (0.5, release), (1., open)] {
+            let hand = Gift::log_grip(t);
+            let reach = pose.iter().map(|p| hand.transform_vector3(*p - camper::WRIST).length()).fold(0., f32::max);
+            assert!((0.50..0.70).contains(&(reach / FOREARM)), "delivery hand reaches {reach}");
+        }
+        for pose in [rest, warm] {
+            let hand = gift.warming_arm(1.).hand;
+            let reach = pose.iter().map(|p| hand.transform_vector3(*p).length()).fold(0., f32::max);
+            assert!((0.52..0.64).contains(&(reach / FOREARM)), "warming hand reaches {reach}");
         }
     }
 
@@ -879,8 +894,8 @@ mod tests {
                     // swing sideways or fold back as the palms lift.
                     let axis = arm.forearm.x_axis.truncate();
                     assert!(axis.dot(arm.hand.z_axis.truncate()).abs() < 1e-5);
-                    assert!(axis.dot(arm.hand.x_axis.truncate()) > (PI / 6.).cos());
-                    assert!(wrist.distance(arm.cuff.transform_point3(WRIST)) < 0.06);
+                    assert!(axis.dot(arm.hand.x_axis.truncate().normalize()) > (PI / 6.).cos());
+                    assert!(wrist.distance(arm.cuff.transform_point3(camper::WRIST)) < 0.06);
                     assert!(wrist.distance(arm.forearm.transform_point3(Vec3::ZERO)) < 1e-5);
                     assert!(elbow.distance(arm.forearm.transform_point3(Vec3::X * FOREARM)) < 1e-5);
                     assert!(shoulder.distance(arm.upper.transform_point3(Vec3::X * UPPER)) < 1e-5);
@@ -891,11 +906,86 @@ mod tests {
     }
 
     #[test]
-    fn only_a_view_from_directly_behind_cuts_the_camper_away() {
+    fn both_sleeves_stay_attached_through_pickup_release_and_withdrawal() {
+        for (theta, reduced) in [(0., false), (1.2, true), (PI, false), (PI + 1.2, true)] {
+            let mut v = Gift::new(theta, 1.03, 10.5, 1.78, 0.4, 0., reduced);
+            let mut previous = None;
+            for frame in 241..710 {
+                v.t = frame as f32 / 60.;
+                let (hand, _) = v.delivery().unwrap();
+                assert!(v.seated() > 0.);
+                let (coat, head, [grip, rest]) = v.lifting(hand);
+                assert!(coat.w_axis.truncate().distance(v.hips()) < 1e-5);
+                assert!(head.w_axis.truncate().distance(coat.transform_point3(Vec3::Y * 3.19)) < 0.19);
+                for (arm, side) in [(&grip, -1.), (&rest, 1.)] {
+                    let wrist = arm.forearm.w_axis.truncate();
+                    let elbow = arm.upper.w_axis.truncate();
+                    let shoulder = coat.transform_point3(Vec3::new(-0.06, 2.11, side * 0.94));
+                    assert!(wrist.distance(arm.cuff.transform_point3(camper::WRIST)) < 0.06);
+                    assert!(elbow.distance(arm.forearm.transform_point3(Vec3::X * FOREARM)) < 1e-5);
+                    assert!(shoulder.distance(arm.upper.transform_point3(Vec3::X * UPPER)) < 1e-5);
+                    assert!((wrist.distance(elbow) - FOREARM).abs() < 1e-5, "t={} {wrist:?} {elbow:?}", v.t);
+                    assert!((shoulder.distance(elbow) - UPPER).abs() < 1e-5);
+                }
+                let along = hand.transform_vector3(Vec3::new(1., 0.48, -0.11)).normalize();
+                let dot = grip.forearm.x_axis.truncate().dot(along);
+                assert!(dot > 0.20, "bent wrist at {}s: {dot}", v.t);
+                let elbow = grip.upper.w_axis.truncate();
+                if let Some(last) = previous {
+                    assert!(elbow.distance(last) < 0.15, "elbow jumped at t={}", v.t);
+                }
+                previous = Some(elbow);
+                assert!(hand.transform_point3(camper::WRIST).distance(grip.forearm.w_axis.truncate()) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn the_kneeling_figure_stays_grounded_and_in_frame_when_orbiting_during_the_lift() {
+        use crate::{camera_fov, DEFAULT_TARGET};
+        let model = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        for aspect in [1.78, 1., 390. / 844.] {
+            let proj = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y);
+            for (theta, reduced) in [(0., false), (PI, false), (1.2, true)] {
+                let mut v = Gift::new(theta, 1.03, 3.2, aspect, 0., 0., reduced);
+                let legs = Mat4::from_mat3(v.lift_stage()) * Mat4::from_translation(BRACE);
+                for t in [4.6, 6.4, 9.2, 11.2] {
+                    v.t = t;
+                    let (coat, head, _) = v.lifting(v.delivery().unwrap().0);
+                    for view in [Vec2::new(theta, 1.03), Vec2::new(theta + 1.4, 0.40), Vec2::new(theta - 1.4, 1.36)] {
+                        let (target, r) = v.framing(aspect, DEFAULT_TARGET, 3.2, view);
+                        let eye = target + Quat::from_rotation_y(view.x) * Vec3::new(0., view.y.cos(), view.y.sin()) * r;
+                        let vp = proj * Mat4::look_at_rh(eye, target, Vec3::Y);
+                        for part in model.meshes.iter().flatten() {
+                            let pose = match part.material.as_str() {
+                                "M_Face" | "M_Hair" => head,
+                                "M_Coat" => coat,
+                                "M_Trousers" | "M_Boot" => legs,
+                                _ => continue,
+                            };
+                            let mut floor = f32::INFINITY;
+                            for &p in &part.pos {
+                                let point = pose.transform_point3(p.into());
+                                floor = floor.min(point.y);
+                                let xy = vp.project_point3(point).truncate();
+                                assert!(xy.abs().max_element() < 0.96, "{} {xy:?} t={t} {view:?} point={point:?} r={r} aspect={aspect}", part.material);
+                            }
+                            if pose == legs {
+                                assert!((floor - GROUND).abs() < 0.04, "{} {floor}", part.material);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn looking_over_her_shoulder_keeps_both_the_camper_and_the_fire_visible() {
         let mut v = Gift::new(0., 1.03, 10.5, 1.78, 0., 0., false);
         v.t = 18.;
         assert_eq!(v.cutaway(Vec3::new(1.8, 5.5, 10.)), 0.);
-        assert_eq!(v.cutaway(Vec3::new(11., 4., 2.)), 1.);
+        assert_eq!(v.cutaway(Vec3::new(11., 4., 2.)), 0.5);
         assert_eq!(v.cutaway(Vec3::new(3., 11., 0.)), 0.);
     }
 
@@ -903,12 +993,12 @@ mod tests {
     fn portrait_keeps_the_head_and_both_wrists_in_view() {
         use crate::{camera_fov, DEFAULT_PHI, DEFAULT_RADIUS, DEFAULT_TARGET};
         let aspect = 390. / 844.;
-        let projection = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, 0.2, 40.);
+        let projection = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y);
         for (theta, reduced) in [(0., false), (PI, false), (0., true), (PI, true)] {
             let mut v = Gift::new(theta, DEFAULT_PHI, DEFAULT_RADIUS, aspect, 0., 0., reduced);
             v.t = 18.3;
-            let (target, radius) = v.framing(aspect, DEFAULT_TARGET, DEFAULT_RADIUS);
             let view = Vec2::new(theta, DEFAULT_PHI) + v.camera();
+            let (target, radius) = v.framing(aspect, DEFAULT_TARGET, DEFAULT_RADIUS, view);
             let eye = target + Quat::from_rotation_y(view.x) * Vec3::new(0., view.y.cos(), view.y.sin()) * radius;
             let vp = projection * Mat4::look_at_rh(eye, target, Vec3::Y);
             let head = v.palms * v.coat().transform_point3(Vec3::new(-0.11, 3.15, 0.));
@@ -925,10 +1015,12 @@ mod tests {
         for theta in [-1.56, -0.6, 0., 0.48, 0.5, 1.24, 1.56, PI + 1.1] {
             let mut v = Gift::new(theta, 0.4, 10.5, 1.78, 0., 0., true);
             let right = Quat::from_rotation_y(theta) * Vec3::X;
+            let view = Vec2::new(theta, 0.4);
+            let still = v.framing(0.48, Vec3::Y, 10.5, view);
             for i in 0..=480 {
                 v.t = i as f32 / 20.;
                 assert_eq!(v.camera(), Vec2::ZERO);
-                assert_eq!(v.framing(0.48, Vec3::Y, 10.5), (Vec3::Y, 10.5));
+                assert_eq!(v.framing(0.48, Vec3::Y, 10.5, view), still);
                 if (17.6..=19.).contains(&v.t) {
                     for side in [1., -1.] {
                         let palm = v.warming_arm(side).palm();
@@ -957,19 +1049,24 @@ mod tests {
         }
         let log = scene.nodes.iter().find(|n| n.name == "Log1").unwrap();
         let bark = &scene.meshes[log.mesh.unwrap()][0].pos;
+        let person = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        let knees = &person.meshes.iter().flatten().find(|p| p.material == "M_Trousers").unwrap().pos;
         for theta in [0., 1.2, PI, PI + 1.2] {
             for seed in [-1., 0., 1.] {
                 let mut v = Gift::new(theta, 1.03, 10.5, 1.78, seed, 0., true);
-                for i in 390..=624 {
+                let legs = Mat4::from_mat3(v.lift_stage()) * Mat4::from_translation(BRACE);
+                let clear = |q: Vec3| q.x.abs() > 1.78 * (SIZE + seed * 0.025) || Vec2::new(q.y, q.z).length() > 0.311;
+                for i in 240..=624 {
                     v.t = i as f32 / 60.;
                     let inv = v.log().inverse();
+                    let pants = inv * legs;
+                    for &p in knees {
+                        let q = pants.transform_point3(p.into());
+                        assert!(clear(q), "knee in split at t={} theta={theta} seed={seed} {q:?}", v.t);
+                    }
                     for p in &ring {
                         let q = inv.transform_point3(*p);
-                        assert!(
-                            q.x.abs() > 1.78 * (SIZE + seed * 0.025) || Vec2::new(q.y, q.z).length() > 0.311,
-                            "stone in split at t={}, theta={theta} seed={seed} {q:?}",
-                            v.t
-                        );
+                        assert!(clear(q), "stone in split at t={} theta={theta} seed={seed} {q:?}", v.t);
                     }
                 }
                 let pose = v.split.wood(v.log());
