@@ -363,6 +363,13 @@ export class App {
         return ret;
     }
     /**
+     * Restore the saved light before the first frame without playing the transition.
+     * @param {boolean} day
+     */
+    set_day(day) {
+        wasm.app_set_day(this.__wbg_ptr, day);
+    }
+    /**
      * @param {Uint8Array} glb
      */
     add_pets(glb) {

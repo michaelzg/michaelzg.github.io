@@ -147,7 +147,15 @@ uniform vec3 uKeyDir; uniform vec3 uCam; uniform float uTime;
 uniform vec3 uFirePos; uniform float uFire;   // where the flame stands, how brightly it flickers
 uniform vec4 uHand;                           // an arm stretched out past the fire carries its light along
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-const vec3 NIGHT = vec3(0.0119, 0.0103, 0.0319);
+uniform vec3 uHorizon;
+uniform float uDay;
+uniform vec2 uWeather; // retained water, haze
+// Cool skylight reaches into the shadows. Clouds soften the warm key light,
+// leaving some of the fire's painted bands on nearby surfaces.
+vec3 daylight(vec3 col, vec3 base, float key){
+  vec3 light = vec3(0.32,0.38,0.51) + vec3(0.92,0.73,0.44)*key*(1.-0.84*uWeather.y);
+  return mix(col, base*light + col*0.34, uDay);
+}
 // a paint chip by its sRGB hex code
 vec3 rgb(int h){ return s2l(vec3(float((h >> 16) & 255), float((h >> 8) & 255), float(h & 255))/255.0); }
 // hard edge, one pixel wide, wherever v crosses e
@@ -177,6 +185,15 @@ vec3 replyLight(vec3 w, vec3 n, float metal){
 float handLight(vec3 w){ return uHand.w*clamp(1.18 - length(w - uHand.xyz)/1.65, 0.0, 1.0); }
 "#;
 
+/// At night a visitor can disappear into the dark. By day let the actual
+/// background show through at the edges of the visit, including the ink.
+const FADE: &str = r#"
+vec4 fadeGuest(vec3 col, float dusk){
+  float fade = uDay*smoothstep(0.32, 1., dusk);
+  return vec4(mix(col,uHorizon,dusk*(1.-0.86*uDay)), 1.-fade);
+}
+"#;
+
 /// Firelight on whoever walks up to it, in four flat steps.
 const WARM: &str = r#"
 vec3 warmed(vec3 col, vec3 base, float g){
@@ -203,7 +220,7 @@ float cover(sampler2DShadow map, mat4 m, float t, vec3 w){
   return smoothstep(0.30, 0.70, a*0.25);
 }
 float castShadow(vec3 w, vec3 n){ return cover(uShadow, uShadowM, 0.7/2048.0, w + n*0.014); }
-float walkShadow(vec3 w, vec3 n){ return uWalk < 0.5 ? 1.0 : cover(uShadow2, uShadowM2, 0.8/1024.0, w + n*0.030); }
+float walkShadow(vec3 w, vec3 n){ return uWalk <= 0.0 ? 1.0 : mix(1.0, cover(uShadow2, uShadowM2, 0.8/1024.0, w + n*0.030), uWalk); }
 "#;
 
 const CELLS: &str = r#"
@@ -407,7 +424,7 @@ void main(){
     )
 }
 
-/// Cast iron: near-black violet planes, a thin moonlit edge, and the fire written across it in hard licks.
+/// Cast iron: near-black violet planes, a thin sky-lit edge, and the fire written across it in hard licks.
 pub fn iron_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
@@ -422,9 +439,10 @@ void main(){
   float moon = castShadow(vW, n);
   vec3 col = mix(rgb(0x17131f), rgb(0x2a2434), cut(0.28, ndl)*moon);
   col = mix(col, rgb(0x3f3850), cut(0.80, ndl)*moon);
+  col += uDay*vec3(0.024,0.039,0.052)*(0.35 + 0.65*max(0.,n.y));
   col = mix(col, col*1.35, cut(0.62, grain)*0.5);           // casting pits
   col = mix(col, col*0.70, cut(0.66, -grain)*0.6);
-  // the night sky lies along the top edges
+  // the sky lies along the top edges
   float sky = cut(0.965, dot(n, normalize(uKeyDir + v)) + 0.012*slow);
   col = mix(col, rgb(0x8f93bd), sky*0.85*moon);
   col = mix(col, rgb(0xe9ecff), cut(0.988, dot(n, normalize(uKeyDir + v)) + 0.006*slow)*moon);
@@ -534,7 +552,6 @@ pub fn wood_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
-uniform vec2 uWeather; // retained water, haze
 uniform vec4 uDeform;
 uniform vec4 uFuel; // ignition (-1 for original wood), age, unused, seed
 uniform float uWood; uniform float uBurn; uniform float uSeed; uniform mat4 uHome; uniform float uReach;   // how far firelight carries to it
@@ -613,9 +630,10 @@ void main(){
     line = hair(snoise(hW*2.2 + s), 0.0, 0.012)*step(0.15, n1);
   }
 
-  // night blue from above, then the fire in three steps
+  // Firelight in steps, with daylight falling across the same planes.
   float ndl = dot(n, uKeyDir) + 0.05*n1 + bump*0.4, moon = castShadow(vW, n);
-  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.150, 0.140, 0.290), smoothstep(0.30, 0.34, ndl)*moon);
+  float key = smoothstep(0.30, 0.34, ndl)*moon;
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.150, 0.140, 0.290), key);
   float reach = clamp(1.0 - fd/uReach, 0.0, 1.0);
   float g = reach*(0.35 + 0.75*clamp(dot(n, L) + 0.25, 0.0, 1.0))*uFire + 0.045*n1 + bump*0.10;
   g += 0.95*handLight(vW)*(0.30 + 0.70*clamp(dot(n, normalize(uHand.xyz - vW)) + 0.25, 0.0, 1.0));
@@ -625,6 +643,7 @@ void main(){
   col = mix(col, base*vec3(1.02, 0.46, 0.22), cut(0.31, g));
   col = mix(col, base*vec3(1.42, 0.82, 0.40), cut(0.50, g));
   col = mix(col, base*vec3(1.70, 1.22, 0.66), cut(0.70, g)*step(0.5, wood));
+  col = daylight(col, base, key);
   col = mix(col, ink*mix(0.6, 1.0, cut(0.31, g)), line);
 
   // char
@@ -716,12 +735,11 @@ void main(){
     )
 }
 
-/// Packed earth and ash at night: brushy pools of firelight in steps, dying away to indigo.
+/// Packed earth and ash, brushy pools of firelight and sun through the leaves.
 pub fn ground_fs() -> String {
     format!(
         "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
         r#"
-uniform vec2 uWeather;
 uniform sampler2D uPaint; uniform vec4 uLog0; uniform vec4 uLog1; uniform vec2 uLogR;
 uniform vec4 uAsh0, uAsh1; // fallen charcoal stays when the new log enters
 float charcoalShade(vec2 p, vec4 bed, float grit) {
@@ -779,11 +797,11 @@ void main(){
   { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg + shade.x, seg1 + shade.y); }
   float inShade = cut(0.0, sh + brush*0.10)*(1.0 - cut(0.62 + brush*0.5, far0));
   g -= inShade*0.36;
-  if (uWalk > 0.5 && min(uLift.x, uLift.y) < 1.0) {                                                     // boots throw long shadows out from the fire
+  if (uWalk > 0.0 && min(uLift.x, uLift.y) < 1.0) {                                                     // boots throw long shadows out from the fire
     float s0 = behind(p, uSole0, 0.05, uFirePos.xz), s1 = behind(p, uSole1, 0.05, uFirePos.xz);
     float b = max(cut(0.0, min(s0 + 0.12, 2.6 - uLift.x*3.0 - length(p - uSole0.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.x)),
                   cut(0.0, min(s1 + 0.12, 2.6 - uLift.y*3.0 - length(p - uSole1.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.y)));
-    g -= b*0.30;
+    g -= b*0.30*uWalk;
   }
   g += 0.62*handLight(vW) + woodLight(vW)*0.26;
   vec3 tone = mix(vec3(0.044, 0.034, 0.105), vec3(0.075, 0.062, 0.165), cut(0.0, brush + 0.06));
@@ -791,6 +809,20 @@ void main(){
   tone = mix(tone, vec3(0.52, 0.215, 0.125), cut(0.36, g));
   tone = mix(tone, vec3(0.90, 0.44, 0.19), cut(0.53, g));
   tone = mix(tone, vec3(1.15, 0.68, 0.32), cut(0.72, g));
+  if (uDay > 0.) {
+    // Keep the clearing around the fire bare. Beyond it, jagged banks of
+    // moss and splashes of sunlight stay put as the camera orbits.
+    float verge = length(p) + 2.7*brush;
+    float moss = 0.52*cut(3.25,verge) + 0.48*cut(3.8,verge+0.41*(t2.r-0.5));
+    vec3 earth = mix(rgb(0xb97d53),rgb(0xdaa469),cut(-0.02,brush));
+    vec3 grass = mix(rgb(0x50874d),rgb(0x91b651),cut(0.,brush+0.16*(t2.r-0.5)));
+    vec3 soil = mix(mix(earth,base,ashy),grass,moss);
+    float leaves = texture(uPaint, p*vec2(0.16,0.23)+0.47).g + 0.36*(t2.g-0.5) + 0.13*(t3.g-0.5);
+    float sun = 1. - smoothstep(2.3,4.2,verge)*(1.-smoothstep(0.50,0.56,leaves));
+    vec3 sky = mix(vec3(0.35,0.47,0.64),vec3(1.21,1.08,0.79),sun*(1.-0.86*uWeather.y));
+    base = mix(base,soil,uDay);
+    tone = mix(tone,sky + 0.31*tone,uDay);
+  }
   vec3 col = base*tone;
   col = mix(col, base*tone*0.35, away*0.8);
   float litSide = smoothstep(0.0, 0.12, dot(k.zw, toFire));
@@ -822,7 +854,8 @@ void main(){
   float soot = max(charcoalShade(p,uAsh0,brush),charcoalShade(p,uAsh1,brush));
   col *= 1.-0.75*soot;
   col += rgb(0xe24311) * soot * (0.13 + 0.68*cut(0.80,t3.r+0.23*brush));
-  col *= mix(0.55, 1.0, castShadow(vW, vec3(0.0, 1.0, 0.0)));
+  vec3 shadeColor = mix(vec3(0.55),vec3(0.31,0.39,0.54),uDay*(1.-uWeather.y));
+  col *= mix(shadeColor, vec3(1.), castShadow(vW, vec3(0.0, 1.0, 0.0)));
   col *= mix(0.42, 1.0, walkShadow(vW, vec3(0.0, 1.0, 0.0)));
   if (uWeather.x > 0.) {
     // Shallow hollows among the pebbles. The inner banks dry first.
@@ -839,7 +872,7 @@ void main(){
     vec2 ripple=texture(uPaint,vec2(q.x*0.51,q.y*2.28+0.018*sin(uTime*1.9+q.x*4.))).rg-0.5;
     float glints=cut(0.022,ripple.x+0.6*brush);
     float broken=0.12+0.42*glints+0.75*cut(0.16,ripple.y);
-    vec3 sky=vec3(0.022,0.061,0.124)*(0.71+0.46*glints+0.45*brush);
+    vec3 sky=mix(vec3(0.022,0.061,0.124),0.87*uHorizon,uDay)*(0.71+0.46*glints+0.45*brush);
     float fire=(1.-smoothstep(2.55,5.55,d))*smoothstep(-0.4,1.46,q.y);
     fire*=1.-smoothstep(0.41,2.92,abs(q.x+1.2*ripple.x));
     vec3 amber=vec3(0.73,0.238,0.038)*fire*broken*uFire;
@@ -849,9 +882,8 @@ void main(){
     col=mix(col,col*0.25+sky*(1.-0.83*fire)+amber,pool);
     col+=(0.55*sky+0.29*amber)*lip*glints;
   }
-  float fog=smoothstep(3.4,9.0,length(p));
-  vec3 horizon=mix(NIGHT,rgb(0x293e59),uWeather.y);
-  col=mix(col,horizon,fog);
+  float fog=smoothstep(3.4,9.0+uDay*5.,length(p));
+  col=mix(col,uHorizon,fog);
   col+=vec3(0.003,0.021,0.045)*uWeather.y*smoothstep(3.,6.6,d)*(1.-smoothstep(7.,15.,d))*(0.7+brush);
   col += replyLight(vW, vec3(0.0,1.0,0.0), 0.0);
   // live embers in the ash
@@ -866,7 +898,7 @@ void main(){
 /// The camper's jacket, double-striped cuff and hands. Painted warmth on the
 /// knuckles travels with the fingers as they uncurl toward the fire.
 pub fn camper_fs() -> String {
-    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}", r#"
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", r#"
 uniform float uPart, uWarmth, uOverhead;
 uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -892,6 +924,7 @@ void main(){
     col = mix(col, base*vec3(1.25,1.04,0.83), cut(0.62, g));
     col = mix(col, rgb(0xffd48a), cut(0.89, g));
     col += vec3(0.035, 0.026, 0.060)*moon;
+    col = daylight(col, base, moon*0.55);
     if (nail) {
       col += vec3(0.15,0.075,0.044)*(0.5 + 0.5*cut(0.76, vUv.y));
       col += vec3(0.32,0.24,0.11)*cut(0.975, dot(n,normalize(eye+l)));
@@ -906,6 +939,7 @@ void main(){
     base *= 1.0 + 0.13*grain + 0.08*fleck;
     col = base*mix(vec3(0.10,0.085,0.22),vec3(0.30,0.32,0.51),moon);
     col = warmed(col, base, light + 0.09*grain + 0.085*reach);
+    col = daylight(col, base, moon);
     if (uPart < 2.5) {
       float crease = snoise(vec3(8.0*vUv.x, vUv.y*2.8, 1.2)) + 0.09*fleck;
       col *= 1.0 - 0.25*hair(crease, 0.1, 0.035)*cut(0.05,grain);
@@ -916,7 +950,7 @@ void main(){
     col = mix(col, rgb(0xff9c48), rim*max(dot(n,l)+0.18,0.0)*0.76);
   }
   float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.5,3.2,vW.y));
-  o = vec4(mix(col, NIGHT, dusk*(1. - uOverhead)),1.);
+  o = fadeGuest(col, dusk*(1. - uOverhead));
   oG = vec4(0.);
 }"#)
 }
@@ -926,7 +960,7 @@ void main(){
 /// distance from the fire, and with height.
 pub fn boot_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}",
+        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}",
         r#"
 uniform float uPart; uniform sampler2D uPaint;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -1009,10 +1043,11 @@ void main(){
   // night blue from above, then the fire in steps, as on the stones
   float moon = walkShadow(vW, n)*castShadow(vW, n);
   float ndl = dot(n, uKeyDir) + 0.10*br + bump*0.06;
-  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.165, 0.150, 0.300), smoothstep(0.30, 0.34, ndl)*moon);
+  float key = smoothstep(0.30, 0.34, ndl)*moon;
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.165, 0.150, 0.300), key);
   float reach = clamp(1.32 - fd/5.0, 0.0, 1.0);
   float g = reach*(0.10 + 0.95*clamp(dot(n, L)*0.85 + 0.15, 0.0, 1.0))*uFire + 0.10*br + 0.012*n1 + bump*0.04 + 0.5*handLight(vW);
-  col = warmed(col, base, g);
+  col = daylight(warmed(col, base, g), base, key);
   col = mix(col, ink*mix(0.6, 1.0, cut(0.29, g)), line);
   col = mix(col, col*0.45 + yarn*mix(vec3(0.05, 0.045, 0.10), vec3(0.80, 0.46, 0.26), smoothstep(0.18, 0.50, g)), sew*0.9);
   // polish on the leather: the fire in it, and a sliver of moon
@@ -1023,24 +1058,22 @@ void main(){
   float rim = cut(0.62, 1.0 - max(dot(n, v), 0.0) + 0.05*n1)*smoothstep(0.0, 0.5, dot(n.xz, L.xz));
   col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.60);
   float far = max(smoothstep(3.7, 8.6, length(vW.xz)), smoothstep(1.5, 3.2, vW.y));
-  o = vec4(mix(col, NIGHT, far), 1.0); oG = vec4(0.0);
+  o = fadeGuest(col, far); oG = vec4(0.0);
 }"#
     )
 }
 
 /// The raccoon. uPart: 0 head, 1 body, 2 arm, 3 hand, 4 tail, 5 ear, 6 nose, 7 eyes, 8 whiskers. Every marking is
-/// drawn from the part's own coordinates, its edges torn along the lie of the fur. Past the firelight there is
-/// nothing left of it but its eyes.
+/// drawn from the part's own coordinates, its edges torn along the lie of the fur.
 pub fn fur_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}",
+        "{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}",
         r#"
 uniform float uPart; uniform sampler2D uPaint;
 uniform vec4 uEye;                             // how far open its left and right eyes are, and where they look
 uniform vec4 uMien;                            // eyes wide, cross (minus: pleading), mouth open
-uniform float uDim;                            // 1 out in the dark, where only the eyes show
+uniform float uDim;                            // one fade for the entire raccoon, including its eyes
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
-const vec3 EYE = vec3(0.160, 0.030, 0.292);
 float seg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
 void main(){
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
@@ -1056,7 +1089,7 @@ void main(){
   float n1 = snoise(vL*4.0 + 2.0);
   vec3 grey = mix(rgb(0x857d8c), rgb(0x9a92a0), cut(0.03, br)), slate = mix(rgb(0x59505f), rgb(0x675d6c), cut(0.03, br));
   vec3 cream = mix(rgb(0xe3d5bd), rgb(0xf6ecd8), cut(-0.02, br)), sable = mix(rgb(0x2b212e), rgb(0x3d3040), cut(0.09, br));
-  vec3 base = grey, ink = rgb(0x1d0d14), em = vec3(0.0); float line = 0.0, shine = 0.0, hair_ = 1.0, own = 0.0;
+  vec3 base = grey, ink = rgb(0x1d0d14); float line = 0.0, shine = 0.0, hair_ = 1.0, own = 0.0;
 
   if (uPart < 0.5) {
     float ruff = step(0.5, vUv.x)*step(vUv.x, 1.5);
@@ -1125,7 +1158,7 @@ void main(){
     float cross_ = uMien.y, top = mix(-0.55, 1.12, open) - cross_*0.42*(0.35 - e.x*side), bot = mix(-0.45, -1.10, smoothstep(0.0, 0.75, open)) + 0.16*max(cross_, 0.0);
     top -= 0.20*e.x*e.x*(1.0 - open);
     float lid = max(e.y - top, bot + 0.25*e.x*e.x - e.y), shut = smoothstep(-px, px, lid);
-    own = 1.0 - shut;                                                      // the eye carries its own light
+    own = 1.0 - shut;
     float lash = (1.0 - smoothstep(0.050 - px, 0.050 + px, abs(e.y - top)))*step(length(e), 0.99);
     base = mix(base, sable, shut); line = max(lash, 0.0); hair_ = 0.0; shine = 0.0;
   } else {
@@ -1137,28 +1170,23 @@ void main(){
 
   float moon = walkShadow(vW, n)*castShadow(vW, n);
   float ndl = dot(n, uKeyDir) + 0.12*torn;
-  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.175, 0.160, 0.310), smoothstep(0.30, 0.34, ndl)*moon);
+  float key = smoothstep(0.30, 0.34, ndl)*moon;
+  vec3 col = base*mix(vec3(0.060, 0.050, 0.130), vec3(0.175, 0.160, 0.310), key);
   float reach = clamp(1.36 - fd/4.6, 0.0, 1.0);
+  // Outside the firelight the mask and eyes share the same cool light.
+  float close = smoothstep(0.0, 0.45, reach);
+  col += base*vec3(0.045, 0.055, 0.095)*(1.0 - close);
   float g = reach*(0.12 + 0.95*clamp(dot(n, L)*0.85 + 0.17, 0.0, 1.0))*uFire + 0.10*torn + 0.5*handLight(vW);
-  col = warmed(col, base, g);
-  col = mix(col, base*mix(vec3(0.42, 0.34, 0.44), vec3(1.10, 0.86, 0.62), clamp(reach*1.15, 0.0, 1.0)), own);
+  col = daylight(warmed(col, base, g), base, key);
+  col = mix(col, base*mix(vec3(0.42, 0.34, 0.44), vec3(1.10, 0.86, 0.62), clamp(reach*1.15, 0.0, 1.0)), own*close);
   col = mix(col, ink*mix(0.6, 1.0, cut(0.29, g)), line);
   float sp = dot(n, normalize(L + v)) + 0.02*n1;
   col = mix(col, rgb(0xffb765)*reach, cut(0.930, sp)*shine*0.55*uFire);
   col = mix(col, rgb(0xffeac0)*reach, cut(0.980, sp)*shine*0.70);
   float rim = cut(0.60, 1.0 - max(dot(n, v), 0.0) + 0.10*torn)*smoothstep(0.0, 0.5, dot(n.xz, L.xz))*(1.0 - own);
   col = mix(col, rgb(0xff8a34)*uFire*reach, rim*0.65);
-  float far = max(smoothstep(2.95, 4.6, length(vW.xz)), uDim);
-  col = mix(col, NIGHT, far);
-  // eyes throw the firelight straight back
-  if (uPart > 6.5 && uPart < 7.5) {
-    vec2 e = vec2(vUv.x - 3.0*sign(vUv.x), vUv.y);
-    float disc_ = 1.0 - smoothstep(0.80, 0.90, length(e - uEye.zw*0.5)), k = own*smoothstep(0.35, 0.95, far);
-    vec3 glow = mix(rgb(0xe8c45a), rgb(0xf6ffd0), 1.0 - smoothstep(0.25, 0.70, length(e - uEye.zw*0.5)));
-    col = mix(col, glow, k*disc_); em = glow*k*disc_;
-  }
-  if (far > 0.93 && em.r < 0.02) discard;                 // the rest of it is lost in the dark
-  o = vec4(col, 1.0); oG = vec4(em*0.55, 0.0);
+  o = fadeGuest(col, uDim);
+  oG = vec4(0.0);
 }"#
     )
 }
@@ -1189,6 +1217,7 @@ pub fn dust_fs() -> String {
         "{HEAD}{COMMON}{}",
         r#"
 uniform highp sampler2D uDepth; uniform sampler2D uPaint; uniform vec2 uNF; uniform float uTime;
+uniform vec3 uHorizon; uniform float uDay;
 in vec2 vQ; in vec2 vIs; in vec3 vSun; in vec2 vFar; in float vZ; in float vSize;
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 float lin(float d){ return 2.0*uNF.x*uNF.y/(uNF.y + uNF.x - (2.0*d - 1.0)*(uNF.y - uNF.x)); }
@@ -1218,7 +1247,7 @@ void main(){
   vec3 lit = mix(s2l(vec3(0.27, 0.23, 0.38)), s2l(vec3(0.97, 0.70, 0.45)), smoothstep(0.05, 0.7, vFar.x));
   vec3 col = mix(shade, mid, smoothstep(0.24 - w, 0.24 + w, l));
   col = mix(col, lit, smoothstep(0.74 - w, 0.74 + w, l));
-  col = mix(col, vec3(0.0119, 0.0103, 0.0319), vFar.y);
+  col = mix(col + uDay*vec3(0.26,0.19,0.10), uHorizon, vFar.y);
   float gap = lin(texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r) - vZ + vSize*0.35;
   cover *= smoothstep(0.0, 0.16 + 0.25*vSize, gap)*mix(0.66, 0.30, eat)*(1.0 - 0.8*vFar.y);
   o = vec4(col, cover); oG = vec4(0.0);
@@ -1269,11 +1298,11 @@ void main(){
 
 pub fn hull_fs() -> String {
     format!(
-        "{HEAD}{}",
+        "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{}",
         r#"
-uniform vec3 uCol; uniform vec4 uDusk;                    // night colour, and how much of it at this distance
+uniform vec3 uCol; uniform float uDusk;
 in float vUp; layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
-void main(){ o = vec4(mix(uCol, uDusk.rgb, uDusk.a > 0.0 ? max(uDusk.a, smoothstep(1.5, 3.2, vUp)) : 0.0), 1.0); oG = vec4(0.0); }"#
+void main(){ o = fadeGuest(uCol, uDusk > 0.0 ? max(uDusk, smoothstep(1.5, 3.2, vUp)) : 0.0); oG = vec4(0.0); }"#
     )
 }
 
@@ -1717,9 +1746,9 @@ void main(){
 }
 
 pub fn toast_fs() -> String {
-    format!("{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}", include_str!("toast.glsl"))
+    format!("{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{FADE}{}", include_str!("toast.glsl"))
 }
 
 pub fn pets_fs() -> String {
-    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{}", include_str!("pets.glsl"))
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("pets.glsl"))
 }

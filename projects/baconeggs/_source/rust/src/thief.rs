@@ -1,4 +1,4 @@
-//! A raccoon comes for the bacon. Two eyes in the dark, a hand over the rim, and then a tug of war it loses when the
+//! A raccoon comes for the bacon. A pause at the edge of the clearing, a hand over the rim, and then a tug of war it loses when the
 //! fire sends a flame down the rasher to its fingers. The fire lays the rasher back and pats it flat.
 //!
 //! Like `hiker.rs`, everything is a function of the time since it began. A tap that jogs the pan before it has the
@@ -18,10 +18,10 @@ const GRASP: Vec3 = Vec3::new(0.035, -0.105, 0.285);
 /// How far from its ends a rasher is held.
 const INSET: f32 = 0.07;
 
-/// Its place in the dark, its place by the pan, and the way it runs.
-const DARK: Vec3 = Vec3::new(-3.70, GROUND, -2.55);
+/// The path in from the trees, with a pause to see if the fire is watching.
+const TREES: Vec3 = Vec3::new(-8.80, GROUND, -4.65);
+const PAUSE: Vec3 = Vec3::new(-3.70, GROUND, -2.55);
 const STAND: Vec3 = Vec3::new(-2.62, GROUND, -0.50);
-const OFF: Vec3 = Vec3::new(-4.80, GROUND, -2.30);
 
 // Seconds from the start.
 const SHUT: f32 = 1.50;
@@ -38,14 +38,13 @@ const PULL: f32 = 10.38;
 const FLARE: f32 = 13.00;
 const YELP: f32 = 13.42;
 const BOLT: f32 = 15.05;
-const GONE: f32 = 16.15;
+const GONE: f32 = 16.75;
 const CARRY: f32 = 15.00;
 const LOWER: f32 = 16.20;
 const DOWN: f32 = 16.52;
 const PATS: [f32; 2] = [16.98, 17.28];
 const BACK: f32 = 17.50;
 const HOME: f32 = 18.15;
-const LAST: f32 = 18.20;
 const SEEN: f32 = 19.10;
 const END: f32 = 20.60;
 
@@ -61,8 +60,13 @@ pub struct Raid {
     /// The rasher's node, and the two places on it where it's held, as it lies in the pan.
     pub node: usize,
     ends: [Vec3; 2],
-    /// Pose to blend from if a tap interrupts the approach.
-    scared: Option<Box<Figure>>,
+    scared: Option<Box<Startle>>,
+}
+
+/// Keep the interrupted approach for the camera, the footfalls and the turn.
+struct Startle {
+    time: f32,
+    pose: Figure,
 }
 
 /// Something long bent along a curve: where it starts, what it bends toward, where it ends.
@@ -114,10 +118,6 @@ impl Figure {
     }
 }
 
-fn lerp(a: f32, b: f32, k: f32) -> f32 {
-    a + (b - a) * k
-}
-
 /// A turn that points z along `way` and keeps y as near `up` as it can.
 fn facing(way: Vec3, up: Vec3) -> Quat {
     let z = way.normalize_or(Vec3::Z);
@@ -138,8 +138,8 @@ impl Raid {
 
     /// Return true only on the tap that sends the raccoon running.
     pub fn startle(&mut self) -> bool {
-        if self.scared.is_none() && (CREEP..GRAB).contains(&self.t) {
-            self.scared = Some(Box::new(self.figure()));
+        if self.scared.is_none() && (0.8..GRAB).contains(&self.t) {
+            self.scared = Some(Box::new(Startle { time: self.t, pose: self.figure() }));
             self.t = BOLT;
             return true;
         }
@@ -273,7 +273,7 @@ impl Raid {
         let meat = || Look::At(self.rasher().map_or(self.ends[0], |s| s.at));
         match t {
             _ if t < SHUT - 0.35 => (Mood::Content, Look::You),
-            _ if t < 2.50 => (if sore { Mood::Cross } else { Mood::Alert }, Look::At(DARK + Vec3::Y * 0.9)),
+            _ if t < 2.50 => (if sore { Mood::Cross } else { Mood::Alert }, Look::At(PAUSE + Vec3::Y * 0.9)),
             _ if t < PEEK + 0.25 => (Mood::Deadpan, Look::You),
             _ if t < GRAB + 0.35 => (Mood::Content, Look::You),
             _ if t < OUT - 0.35 => (Mood::Confused, Look::At(Vec3::new(-0.45, 1.1, 0.5))),
@@ -286,7 +286,7 @@ impl Raid {
             _ if t < CARRY => (Mood::Cross, them()),
             _ if t < BACK => (Mood::Content, meat()),
             _ if t < SEEN => (if self.again.is_multiple_of(2) { Mood::Smug } else { Mood::Happy }, Look::You),
-            _ if t < SEEN + 0.75 => (Mood::Deadpan, Look::At(DARK + Vec3::Y * 0.9)),
+            _ if t < SEEN + 0.75 => (Mood::Deadpan, Look::At(PAUSE + Vec3::Y * 0.9)),
             _ => (Mood::Deadpan, Look::You),
         }
     }
@@ -300,15 +300,17 @@ impl Raid {
     }
 
     pub fn wide(&self) -> f32 {
-        smooth(0.0, 2.2, self.t) * (1.0 - smooth(HOME, END - 0.1, self.t))
+        let elapsed = self.scared.as_ref().map_or(self.t, |s| s.time + (self.t - BOLT));
+        smooth(0.0, 2.2, elapsed) * (1.0 - smooth(HOME, END - 0.1, self.t))
     }
 
     /// How low the flames are burning on that side. He lets them drop, not minding the shop.
     pub fn hush(&self) -> f32 {
-        if self.scared.is_some() {
-            return 1.0 - smooth(BOLT, BOLT + 0.4, self.t);
+        let hush = |t| keys(&[(REACH - 0.6, 0.0), (REACH + 0.4, 1.0), (FLARE + 0.15, 1.0), (YELP, 0.0)], t);
+        match &self.scared {
+            Some(s) => hush(s.time) * (1.0 - smooth(BOLT, BOLT + 0.4, self.t)),
+            None => hush(self.t),
         }
-        keys(&[(REACH - 0.6, 0.0), (REACH + 0.4, 1.0), (FLARE + 0.15, 1.0), (YELP, 0.0)], self.t)
     }
 
     /// The breath he sends down the rasher.
@@ -318,10 +320,26 @@ impl Raid {
 
     // ---------------------------------------------------------------- the raccoon
 
+    /// The feet and their dust follow the same path, even on an early retreat.
+    fn path(&self, t: f32) -> Vec3 {
+        let approach = |t| {
+            let stop = TREES.lerp(PAUSE, smooth(0.0, SHUT, t));
+            stop.lerp(STAND, smooth(CREEP, UP - 0.25, t))
+        };
+        if t < BOLT {
+            approach(t)
+        } else {
+            let from = self.scared.as_ref().map_or(STAND, |s| approach(s.time));
+            let run = ((t - BOLT - 0.10) / (GONE - BOLT - 0.10)).clamp(0.0, 1.0);
+            from.lerp(TREES, run.powf(1.5))
+        }
+    }
+
     pub fn figure(&self) -> Figure {
         let now = self.pose();
+        // Finish blending before the turn reaches half a revolution and slerp changes direction.
         match &self.scared {
-            Some(was) if self.t < BOLT + 0.28 => was.mix(&now, smooth(BOLT, BOLT + 0.28, self.t)),
+            Some(s) if self.t < BOLT + 0.20 => s.pose.mix(&now, smooth(BOLT, BOLT + 0.20, self.t)),
             _ => now,
         }
     }
@@ -336,33 +354,39 @@ impl Raid {
         let yelp = if since >= 0.0 && !fled { (-3.0 * since).exp() } else { 0.0 };
 
         // ---- where it stands and how
-        let near = smooth(CREEP, UP - 0.25, t) * (1.0 - ((t - BOLT - 0.10) / (GONE - BOLT - 0.10)).clamp(0.0, 1.0).powf(1.5));
-        let steps = ((t - CREEP) * 13.0).sin() * smooth(CREEP, CREEP + 0.2, t) * (1.0 - smooth(UP - 0.45, UP - 0.25, t))
+        let path = self.path(t);
+        let steps = (t * 18.0).sin() * (1.0 - smooth(SHUT - 0.35, SHUT, t))
+            + ((t - CREEP) * 13.0).sin() * smooth(CREEP, CREEP + 0.2, t) * (1.0 - smooth(UP - 0.45, UP - 0.25, t))
             + ((t - BOLT) * 24.0).sin() * smooth(BOLT + 0.1, BOLT + 0.2, t) * (1.0 - smooth(GONE - 0.1, GONE, t));
-        let rise = keys(&[(CREEP, 0.10), (4.50, 0.22), (UP + 0.15, 1.0), (BOLT, 1.0), (BOLT + 0.30, 0.15), (GONE, 0.10)], t);
+        // Rise on the approach so the skillet handle stays below the eyes.
+        let rise = keys(&[(CREEP, 0.10), (UP, 1.0), (BOLT, if fled { 0.15 } else { 1.0 }), (BOLT + 0.30, 0.15), (GONE, 0.10)], t);
         let hop = 0.42 * (PI * (since / 0.34).clamp(0.0, 1.0)).sin() * if fled { 0.0 } else { 1.0 };
         let reachy = smooth(REACH, REACH + 0.6, t) * (1.0 - smooth(LIFT, OUT, t));
-        let at = if t < BOLT { DARK.lerp(STAND, near) } else if t < GONE { OFF.lerp(STAND, near) } else { DARK }
-            + Vec3::Y * (-0.78 * (1.0 - rise) + 0.035 * steps.abs() + hop + 0.05 * reachy)
-            + Vec3::new(-0.10 * p + 0.09 * reachy - 0.12 * smooth(0.0, 0.3, since), 0.0, 0.0);
-        let away = if t < GONE { smooth(BOLT, BOLT + 0.32, t) } else { 0.0 };
-        let yaw = lerp(deg(keys(&[(CREEP, 38.0), (CREEP + 0.5, 34.0), (UP, 68.0), (CAUGHT, 68.0), (CAUGHT + 0.1, 60.0), (SNATCH, 60.0), (PULL, 72.0), (YELP, 72.0), (YELP + 0.3, 52.0)], t)
-            ), deg(36.0), if t < GONE { 0.0 } else { 1.0 }) + deg(180.0) * away;
+        let recoil = if fled { 0.0 } else { 0.12 * smooth(0.0, 0.3, since) };
+        let at = path + Vec3::Y * (0.035 * steps.abs() + hop + 0.05 * reachy)
+            + Vec3::X * (-0.10 * p + 0.09 * reachy - recoil);
+        let away = smooth(BOLT, BOLT + 0.32, t);
+        let yaw = deg(keys(&[(0.0, 64.0), (SHUT, 38.0), (CREEP, 38.0), (CREEP + 0.5, 34.0), (UP, 68.0), (CAUGHT, 68.0), (CAUGHT + 0.1, 60.0), (SNATCH, 60.0), (PULL, 72.0), (YELP, 72.0), (YELP + 0.3, 52.0)], t)) + deg(180.0) * away;
         let breath = 0.012 * (t * 5.0).sin();
         let lean = 0.10 + 0.14 * reachy + 0.42 * (1.0 - rise) + strain * (-0.16 - 0.20 * p) - 0.30 * yelp + breath + 0.10 * smooth(OUT - 0.3, OUT, t) * (1.0 - smooth(SNATCH, PULL, t));
         let roll = 0.06 * steps + 0.05 * strain * (t * 9.0).sin();
         let turn = Quat::from_rotation_y(yaw);
         let hips = Vec3::Y * 0.40 * SIZE;
         let tilt = turn * Quat::from_rotation_z(roll) * Quat::from_rotation_x(lean);
-        let body = Mat4::from_scale_rotation_translation(Vec3::splat(SIZE), tilt, at + hips - tilt * hips);
+        // Crouch through the torso. Keep the toes on the ground as the body leans forward.
+        let crouch = 1.0 - rise;
+        let scale = Vec3::new(1.0, 1.0 - 0.42 * crouch, 1.0) * SIZE;
+        let toes = Vec3::new(0.0, 0.025, 0.61) * scale;
+        let pivot = hips - tilt * hips;
+        let lift = -(pivot + tilt * toes).y * crouch;
+        let body = Mat4::from_scale_rotation_translation(scale, tilt, at + pivot + Vec3::Y * lift);
         let on = |x: f32, y: f32, z: f32| body.transform_point3(Vec3::new(x, y, z));
 
         // ---- its head: held by a neck that keeps it steadier than the rest of it
         let glance = 1.0 - smooth(0.0, 0.10, (t - 5.98).abs() - 0.22);        // a look to see if he's seen
         let hy = keys(&[(0.0, 32.0), (CREEP, 32.0), (4.70, 50.0), (LIFT, 50.0), (OUT, 44.0), (CAUGHT, 46.0), (CAUGHT + 0.10, 36.0), (SNATCH, 36.0), (PULL, 46.0),
                         (FLARE, 44.0), (FLARE + 0.2, 52.0), (YELP, 52.0), (YELP + 0.12, 34.0), (YELP + 0.7, 42.0), (BOLT, 46.0)], t);
-        let hy = if t < GONE { hy } else { 34.0 };
-        let hy = deg(hy - 14.0 * glance) + deg(58.0 + 122.0 * smooth(BOLT + 0.50, GONE - 0.2, t)) * away + 0.05 * strain * (t * 13.0).sin();
+        let hy = deg(hy - 14.0 * glance) + deg(180.0) * smooth(BOLT + 0.04, BOLT + 0.46, t) + 0.05 * strain * (t * 13.0).sin();
         let hp = deg(keys(&[(0.0, 10.0), (CREEP, 10.0), (UP, 16.0), (REACH + 0.6, 13.0), (LIFT, 13.0), (OUT, 6.0), (CAUGHT, 10.0), (CAUGHT + 0.10, 0.0), (SNATCH, 0.0), (PULL, 10.0),
                             (FLARE, 10.0), (YELP, 2.0), (YELP + 0.12, -20.0), (YELP + 0.6, 6.0), (BOLT, 6.0), (GONE, 10.0)], t)) - 0.10 * strain * p - 0.10 * glance;
         let hr = deg(keys(&[(0.0, 0.0), (PEEK, 0.0), (PEEK + 0.3, 10.0), (CREEP, 0.0), (OUT, 0.0), (PULL, -8.0), (11.3, 9.0), (12.0, -9.0), (FLARE, 4.0), (YELP + 0.3, 0.0), (YELP + 0.7, -9.0), (BOLT, 0.0)], t));
@@ -371,7 +395,7 @@ impl Raid {
         let crane = if fled { 0.0 } else { smooth(REACH - 0.15, REACH + 0.35, t) * (1.0 - smooth(SNATCH, PULL, t)) + 0.45 * strain + smooth(0.35, 0.7, since) * (1.0 - smooth(BOLT - 0.05, BOLT + 0.2, t)) };
         let head = Mat4::from_scale_rotation_translation(Vec3::splat(SIZE), face, neck + face * Vec3::new(0.0, 0.17, 0.10) * SIZE + Vec3::new(-0.10, 0.21, -0.12) * crane);
 
-        let back = keys(&[(0.0, 0.0), (REACH, 0.0), (OUT, 0.1), (CAUGHT, 0.0), (CAUGHT + 0.08, -0.25), (SNATCH, -0.2), (PULL, 0.8), (FLARE, 0.7), (YELP, 1.0), (BOLT, 0.7), (GONE, 0.3), (LAST, 0.1)], t)
+        let back = keys(&[(0.0, 0.0), (REACH, 0.0), (OUT, 0.1), (CAUGHT, 0.0), (CAUGHT + 0.08, -0.25), (SNATCH, -0.2), (PULL, 0.8), (FLARE, 0.7), (YELP, 1.0), (BOLT, 0.7), (GONE, 0.3)], t)
             + 0.12 * (t * 23.0).sin() * (1.0 - smooth(0.0, 0.12, (t - 4.75).abs() - 0.06));
         let ears = [1.0f32, -1.0].map(|s| {
             let r = Quat::from_rotation_y(s * (0.31 + 0.5 * back)) * Quat::from_rotation_z(-s * (0.38 + 0.38 * back)) * Quat::from_rotation_x(-0.14 - 0.75 * back);
@@ -385,17 +409,13 @@ impl Raid {
             lids = Vec2::new(smooth(PEEK, PEEK + 0.12, t), smooth(PEEK + 0.34, PEEK + 0.44, t));
         }
         let squint = keys(&[(REACH, 1.0), (REACH + 0.4, 0.78), (GRAB, 0.78), (CAUGHT, 0.9), (CAUGHT + 0.05, 1.0), (SNATCH, 1.0), (PULL, 0.62), (FLARE, 0.55), (FLARE + 0.15, 1.0), (YELP + 0.30, 1.0),
-                            (YELP + 0.42, 0.30), (BOLT - 0.2, 0.55), (BOLT, 1.0), (GONE, 1.0), (LAST, 0.62)], t);
-        if t > GONE - 0.3 {
-            lids = Vec2::splat(if fled { smooth(GONE + 0.2, GONE + 0.3, t) } else { smooth(LAST, LAST + 0.12, t) } * (1.0 - smooth(SEEN + 0.45, SEEN + 0.52, t)));
-        }
-        for b in [0.92, 4.25, CAUGHT + 0.66, LAST + 0.55] {
+                            (YELP + 0.42, 0.30), (BOLT - 0.2, 0.55), (BOLT, 1.0)], t);
+        for b in [0.92, 4.25, CAUGHT + 0.66] {
             lids *= 1.0 - (PI * ((t - b) / 0.15).clamp(0.0, 1.0)).sin();
         }
-        // seen from behind they don't shine
-        lids *= squint * (1.0 - smooth(BOLT + 0.55, BOLT + 0.66, t) * (1.0 - smooth(GONE, GONE + 0.01, t)));
+        lids *= squint;
         let wide = keys(&[(CAUGHT, 0.0), (CAUGHT + 0.06, 1.0), (SNATCH + 0.1, 0.9), (PULL, 0.15), (FLARE + 0.05, 0.15), (FLARE + 0.18, 1.0), (YELP + 0.35, 1.0), (YELP + 0.6, 0.2), (BOLT, 0.3), (GONE, 0.0)], t);
-        let cross = keys(&[(PULL - 0.1, 0.0), (PULL + 0.1, 0.9), (FLARE, 0.8), (FLARE + 0.12, -0.5), (YELP + 0.5, -0.9), (BOLT, -0.8), (GONE, 0.0), (LAST, 0.95)], t);
+        let cross = keys(&[(PULL - 0.1, 0.0), (PULL + 0.1, 0.9), (FLARE, 0.8), (FLARE + 0.12, -0.5), (YELP + 0.5, -0.9), (BOLT, -0.8), (GONE, 0.0)], t);
         let mouth = keys(&[(FLARE + 0.1, 0.0), (YELP, 0.35), (YELP + 0.06, 1.0), (YELP + 0.45, 0.8), (YELP + 0.62, 0.25), (BOLT - 0.15, 0.25), (BOLT, 0.0)], t);
         let mouth = mouth.max(0.55 * (PI * ((t - 4.92) / 0.40).clamp(0.0, 1.0)).sin()).max(0.22 * strain * (0.5 + 0.5 * (t * 7.0).sin()));
 
@@ -480,7 +500,7 @@ impl Raid {
             puff,
             eyes: Vec4::new(lids.x, lids.y, gaze.x, gaze.y),
             mien: Vec4::new(wide, cross, mouth, 0.0),
-            dim: if t < BOLT { 1.0 - smooth(0.18, 0.72, near) } else if t < GONE { 0.0 } else { 1.0 },
+            dim: smooth(5.15, 8.7, Vec2::new(path.x, path.z).length()),
         }
     }
 
@@ -491,17 +511,17 @@ impl Raid {
         self.t = to;
         let due = |t: f32| t > from && t <= to;
         let mut out = Vec::new();
-        let feet = |t: f32| Raid { t, again: 0, node: 0, ends: self.ends, scared: None }.figure().body.w_axis.truncate() * Vec3::new(1.0, 0.0, 1.0) + Vec3::Y * GROUND;
         for k in 0..4 {
             let at = BOLT + 0.12 + 0.13 * k as f32;
             if due(at) {
-                out.push(Cue::Patter { at: feet(at), along: (DARK - STAND).normalize(), weight: 1.0 - 0.2 * k as f32 });
+                let at = self.path(at);
+                out.push(Cue::Patter { at, along: (TREES - at).normalize(), weight: 1.0 - 0.2 * k as f32 });
             }
         }
         for k in 0..5 {
             let at = CREEP + 0.25 + 0.22 * k as f32;
             if due(at) {
-                out.push(Cue::Patter { at: feet(at), along: (STAND - DARK).normalize(), weight: 0.30 });
+                out.push(Cue::Patter { at: self.path(at), along: (STAND - PAUSE).normalize(), weight: 0.30 });
             }
         }
         if self.scared.is_some() {
@@ -522,7 +542,7 @@ impl Raid {
         // feet dug in, skidding
         for t in [10.72, 11.48, 11.70, 12.25, YELP + 0.34] {
             if due(t) {
-                out.push(Cue::Patter { at: feet(t), along: Vec3::X, weight: 0.8 });
+                out.push(Cue::Patter { at: self.path(t), along: Vec3::X, weight: 0.8 });
             }
         }
         if (FLARE..YELP + 0.04).contains(&to) {

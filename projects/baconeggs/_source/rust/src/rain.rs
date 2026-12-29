@@ -271,7 +271,7 @@ impl Spray {
         Ok(Self { vao, buf, paint, data: Vec::with_capacity(MAX * 3 * STRIDE) })
     }
 
-    pub fn draw(&mut self, gl: &GL, rain: &Rain, w: &Weather, vp: &Mat4, cam: Vec3, right: Vec3) {
+    pub fn draw(&mut self, gl: &GL, rain: &Rain, sky: &crate::light::Sky, vp: &Mat4, cam: Vec3, right: Vec3) {
         self.data.clear();
         for d in &rain.drops {
             let mut push = |p: Vec3, dir: Vec3, kind: f32, age: f32| {
@@ -290,7 +290,7 @@ impl Spray {
                 push(p, tail - p, STREAK, if d.heavy { 1. } else { smooth(0., 0.22, d.span - t) });
             } else {
                 let p = d.at + Vec3::Y * 0.008;
-                if w.wet < 0.38 || d.heavy {
+                if sky.wet < 0.38 || d.heavy {
                     push(p, Vec3::ZERO, SPOT, (-t / 2.65).min(1.));
                 }
                 if -t < 0.97 && p.y < GROUND + 0.009 && (d.seed < 0.11 || d.heavy) {
@@ -314,7 +314,8 @@ impl Spray {
             .m4("uVP", vp)
             .v3("uCam", cam)
             .v3("uRight", right)
-            .f("uWet", w.wet)
+            .f("uDay", sky.day)
+            .f("uWet", sky.wet)
             .f("uScale", if rain.small { 1.3 } else { 1. });
         gl.draw_arrays_instanced(GL::TRIANGLE_STRIP, 0, 4, (self.data.len() / STRIDE) as i32);
     }
@@ -326,7 +327,7 @@ layout(location=1) in vec4 aDir;
 layout(location=2) in vec2 aTime;
 uniform mat4 uVP;
 uniform vec3 uCam,uRight;
-uniform float uScale;
+uniform float uScale, uDay;
 out vec2 vUv;
 flat out vec4 vPaint;
 flat out vec4 vInfo;
@@ -338,7 +339,8 @@ void main(){
   vec3 toEye=normalize(uCam-p);
   float depth=length(uCam-p), r=length(p.xz);
   float warm=(1.-smoothstep(2.45,5.2,r))*(1.-smoothstep(0.96,3.8,p.y));
-  vec3 col=mix(vec3(0.48,0.76,1.),vec3(1.64,0.59,0.108),warm);
+  vec3 sky=mix(vec3(0.48,0.76,1.),vec3(0.89,1.07,1.24),uDay);
+  vec3 col=mix(sky,vec3(1.64,0.59,0.108),warm);
   float alpha=1.;
   if(kind<0.5) {
     vec3 axis=aDir.xyz;
@@ -351,6 +353,7 @@ void main(){
     alpha*=smoothstep(2.,5.8,depth)*(1.-smoothstep(13.,24.,depth)*0.81);
     if(!bead) alpha*=1.-smoothstep(0.969,0.994,face)*0.79;
     alpha*=1.-smoothstep(7.,13.,r);
+    if(!bead) alpha*=1.+1.2*uDay;
   } else if(kind<1.5) {
     p.xz+=q*size*(0.036+0.295*age);
     alpha=(1.-age)*(0.35+warm*0.15);

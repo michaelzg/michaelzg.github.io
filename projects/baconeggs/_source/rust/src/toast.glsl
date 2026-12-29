@@ -160,6 +160,6 @@ void main(){
         col += vec3(0.23,0.19,0.17)*cut(0.87,1. - facing);
     }
     float dusk = max(smoothstep(3.8,7.8,length(vW.xz)),smoothstep(1.73,3.62,vW.y));
-    o = vec4(mix(col,NIGHT,dusk),1.);
+    o = fadeGuest(col,dusk);
     oG = vec4(0.);
 }

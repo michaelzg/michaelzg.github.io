@@ -103,7 +103,7 @@ impl Tarp {
         })
     }
 
-    pub fn draw(&self, gl: &GL, vp: &Mat4, cam: Vec3, weather: &Weather, pitch: &Pitch) {
+    pub fn draw(&self, gl: &GL, vp: &Mat4, cam: Vec3, weather: &Weather, pitch: &Pitch, day: f32) {
         if pitch.show <= 0. {
             return;
         }
@@ -119,6 +119,7 @@ impl Tarp {
             .m3("uStage", &Mat3::from_quat(weather.stage))
             .v4("uShape", Vec4::new(pitch.open, pitch.low, pitch.sway, alpha))
             .v3("uEye", eye)
+            .f("uDay", day)
             .v2("uHalf", HALF)
             .i("uPaint", 5)
             .f("uRoll", if weather.sleeve && weather.setup() { 1. } else { 0. })
@@ -173,6 +174,7 @@ const FS: &str = r#"
 uniform sampler2D uPaint;
 uniform vec4 uShape;
 uniform vec3 uEye;
+uniform float uDay;
 in vec3 vLocal, vParam;
 layout(location=0) out vec4 o;
 layout(location=1) out vec4 oG;
@@ -191,6 +193,7 @@ void main() {
     vec3 night=vec3(0.013,0.029,0.045);
     c = mix(night,vec3(0.067,0.113,0.123),0.13+0.53*light+grain*0.34);
     c += vec3(0.052,0.037,0.012)*light*(1.+grain);
+    c += uDay*vec3(0.09,0.21,0.17)*(0.58+light+0.48*grain);
     if(stripe<0.023 || seam < 0.046) c*=0.44;
     if(edge.x+edge.y < 0.126) c=vec3(0.042,0.022,0.021);
     if(abs(seam-0.036)<0.002 || abs(stripe-0.013)<0.004) c+=thread*vec3(0.19,0.119,0.057);

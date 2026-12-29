@@ -9,7 +9,48 @@ use crate::shaders;
 const SIZE: i32 = 2048;
 const SIZE2: i32 = 1024;
 
-/// Toward the moon: high, over the viewer's left shoulder.
+/// Travel along the same fade in either direction, even on a quick second tap.
+#[derive(Default)]
+pub struct Daylight {
+    day: bool,
+    progress: f32,
+}
+
+/// The same light and weather sample for all passes of one frame.
+pub struct Sky {
+    pub day: f32,
+    pub horizon: Vec3,
+    pub mist: f32,
+    pub wet: f32,
+}
+
+impl Daylight {
+    pub fn select(&mut self, day: bool, instant: bool) {
+        self.day = day;
+        if instant {
+            self.progress = if day { 1. } else { 0. };
+        }
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        let delta = dt / 0.85;
+        self.progress = (self.progress + if self.day { delta } else { -delta }).clamp(0., 1.);
+    }
+
+    pub fn amount(&self) -> f32 {
+        crate::smooth(0., 1., self.progress)
+    }
+
+    pub fn sky(&self, weather: &crate::weather::Weather) -> Sky {
+        use crate::srgb;
+        let moonlight = srgb(0x1a1831).lerp(srgb(0x293e59), weather.mist);
+        let sunlight = srgb(0xc3e8de).lerp(srgb(0x88a6b3), weather.mist);
+        let day = self.amount();
+        Sky { day, horizon: moonlight.lerp(sunlight, day), mist: weather.mist, wet: weather.wet }
+    }
+}
+
+/// Toward the sun or moon, high over the viewer's left shoulder.
 pub fn key_dir() -> Vec3 {
     Vec3::new(-0.45, 1.0, 0.5).normalize()
 }

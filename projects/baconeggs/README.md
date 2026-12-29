@@ -2,6 +2,10 @@
 
 A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. The food, iron and wood are inked and painted like an anime cel. The fire is real light, see-through and always moving. Every so often something happens on its own. A hiker tramps past and kicks a stone out of the ring, and the fire puts it back. A raccoon sneaks up for a rasher, and the fire wins it back in a tug of war. In *The Firefly’s Reply*, a firefly lands on a stone and teaches the spirit how to whisper with light. In *A Little More Firewood*, a camper sees the spirit shivering and brings him a split log. He hugs it, then reaches out to warm the camper’s hands. In *Golden Brown*, the camper turns a thick slice of sourdough over the fire, checks the colour, and spreads a curl of butter across the toast. In *A Fireside Nap*, a tabby and a floppy-eared pup touch noses and curl up against the warm stones. Six faint icons in the corner bring the visitors on at will. Drag to orbit, pinch or scroll to zoom, tap to toss the pan. Live at [michaelzg.com/projects/baconeggs/](https://michaelzg.com/projects/baconeggs/).
 
+## Day and night
+
+Use the sun beside the cloud at the upper left to see the clearing in daylight. Use the moon to return to night. The first visit starts at night. The browser remembers your choice when local storage is available. Switching keeps the camera, weather and visitors in place. With reduced motion, the light changes instantly.
+
 ## Under the Tarp
 
 Use the cloud at the upper left to choose **Clear**, **Automatic** or **Continuous Rain**. The browser remembers the choice where local storage is available. Automatic starts with 85–150 seconds of clear weather, then waits for a quiet moment. Showers last three to eight minutes, with a dry interval between them. Reduced motion starts clear and pauses automatic showers. You can still choose continuous rain, with fewer, slower drops and no extra gestures.
@@ -36,7 +40,7 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - `lib.rs`: app state and animation. This covers the orbit camera, the pan toss with per-item flips, sloshing yolks, flame arms that catch and feed food, chewing, and breakfast falling from above once the pan is empty. It also holds the render loop.
   - `guest.rs`: what all events have in common, and the list of them. See Events.
   - `hiker.rs`: the passing hiker, from footfalls to the fire setting the stone back.
-  - `thief.rs`: the raccoon, from two eyes in the dark to the fire patting the rasher flat.
+  - `thief.rs` follows the raccoon from the trees to the skillet and back. Its eyes, coat, ink and shadow fade together as it leaves the clearing.
   - `firefly.rs`: the 18-second visit, including the flight, the matching pairs of pulses and the distant replies.
   - `beetle.rs`: the firefly mesh, folding wings and glow shaders.
   - `firewood.rs` coordinates the camper, the moving split, both flame hands and the spirit’s acting over 24 seconds. It also keeps the coals and wood ageing between visits.
@@ -50,7 +54,7 @@ _source/rust/ ──cargo + wasm-bindgen──▶ pkg/ ────────�
   - `dust.rs`: the dust that boots and stones kick up.
   - `face.rs`: the expressions. Each mood is one set of numbers for eyes, brows, mouth and marks. To add one, extend `Mood` and `Expr::of`.
   - `flame.rs`: the fire, from its noise texture to the pass that lays it over the scene and draws his face.
-  - `light.rs`: the moonlight's shadow maps (one for the camp, one that follows whoever is visiting) and a brush-stroke texture.
+  - `light.rs` blends daylight and moonlight. Both use the same shadow maps (one for the camp, one that follows whoever is visiting) and a brush-stroke texture.
   - `shaders.rs`: the GLSL, one shader per thing (bacon, egg white, yolk, iron, grease, wood, ground, boots, fur, dust), the drawing of the face, plus ink, steam, particles and the film finish.
   - `gfx.rs`: WebGL helpers, including multisampling with a separate glow buffer, and depth that later passes can read.
   - `assets.rs`: the GLB loader.

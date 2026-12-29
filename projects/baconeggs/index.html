@@ -6,8 +6,9 @@
 <title>Bacon and Eggs</title>
 <meta name="description" content="A fire spirit keeps a skillet of bacon and eggs sizzling over a log campfire. Drag to look around; tap to toss the pan.">
 <style>
-  :root { color-scheme: dark; --night: #1a1831; }
-  html, body { height: 100%; margin: 0; background: var(--night); overflow: hidden; }
+  :root { color-scheme: dark; --icon: #f4e3c3; --idle: .42; }
+  html, body { height: 100%; margin: 0; background: #1a1831; overflow: hidden; }
+  body.day { background: #afccac; --icon: #fff8e6; --idle: .78; }
   #stage {
     position: fixed; inset: 0; width: 100%; height: 100%;
     display: block; cursor: grab; touch-action: none;
@@ -35,21 +36,27 @@
   @media (max-height: 340px) {
     #events { display: grid; grid-template-columns: repeat(2, 48px); }
   }
-  #events button, #sound button, #cloud {
+  #events button, #sound button, #cloud, #day {
     width: 48px; height: 48px; padding: 6px; border: 0; border-radius: 50%; background: none;
-    color: #f4e3c3; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
-    opacity: .42; transition: opacity .35s ease, color .6s ease;
+    color: var(--icon); cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    opacity: var(--idle); transition: opacity .35s ease, color .6s ease;
   }
   button svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 0 2px #0e0a1c); }
   button:focus-visible { opacity: 1 !important; outline: 2px solid #ffc27a; outline-offset: -3px; }
   button:active svg { transform: scale(.92); }
-  @media (hover: hover) { #events button:hover, #sound button:hover, #cloud:hover { opacity: 1; } }
-  #weather {
+  @media (hover: hover) { #events button:hover, #sound button:hover, #cloud:hover, #day:hover { opacity: 1; } }
+  #weather, #day {
     position: fixed; left: calc(12px + env(safe-area-inset-left, 0px));
-    top: calc(12px + env(safe-area-inset-top, 0px)); color: #f4e3c3;
+    top: calc(12px + env(safe-area-inset-top, 0px)); color: var(--icon);
     font: 14px/1.4 system-ui, sans-serif;
   }
-  #cloud { padding: 8px; }
+  #cloud, #day { padding: 8px; }
+  #day { margin-left: 48px; opacity: .8; }
+  #day .sun { color: #ffd38a; }
+  #day[aria-pressed="false"] .moon, #day[aria-pressed="true"] .sun { display: none; }
+  /* Keep the ink legible over the sunlit clearing. */
+  body.day button svg { filter: drop-shadow(0 1px 2px #232033) drop-shadow(0 0 1px #232033); }
+  body.day button:focus-visible { box-shadow: inset 0 0 0 4px #232033; }
   #cloud[aria-expanded="true"], #weather[data-mode="rain"] #cloud { opacity: .95; color: #bbddfa; }
   #weather[data-mode="clear"] .drops { opacity: .26; }
   #forecast {
@@ -81,7 +88,7 @@
     #mix input { height: 34px; }
     #mix:not([hidden]) + #notice { bottom: 218px; }
   }
-  @media (prefers-reduced-motion: reduce) { #sound button, #cloud { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { #sound button, #cloud, #day { transition: none; } }
   #events [data-state="here"] { opacity: .95; color: #ffb35c; cursor: default; }
   #events [data-state="coming"] { opacity: .95; animation: coming 1.5s ease-in-out infinite; }
   @keyframes coming { 50% { opacity: .4; } }
@@ -132,6 +139,18 @@
     <label><input type="radio" name="weather" value="rain"><span>Continuous Rain</span></label>
   </fieldset>
 </div>
+<button type="button" id="day" aria-label="Day mode" aria-pressed="false" hidden>
+  <svg viewBox="0 0 40 40" fill="currentColor" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <g class="sun">
+      <circle cx="20" cy="20" r="8" fill-opacity=".32"/>
+      <path d="M20 3v4m0 26v4M3 20h4m26 0h4M8 8l3 3m18 18 3 3M8 32l3-3m18-18 3-3"/>
+    </g>
+    <g class="moon">
+      <path d="M17 5A15.5 15.5 0 1 0 35 24 13 13 0 0 1 17 5Z" fill-opacity=".32"/>
+      <path d="M29 5q0 6-5 7 5 1 5 7 0-6 5-7-5-1-5-7Z" stroke-width="1"/>
+    </g>
+  </svg>
+</button>
 
 <!-- in the order of guest.rs -->
 <div id="events" role="group" aria-label="Make something happen">
@@ -151,10 +170,8 @@
   </button>
   <button type="button" aria-label="Tempt the bacon thief">
     <svg viewBox="0 0 44 44" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity=".55">
-        <path d="M7.5 15.5c-.9-4.2.4-7.4 2.9-8 2.3-.5 4.7 1.2 6 3.8"/>
-        <path d="M36.5 15.5c.9-4.2-.4-7.4-2.9-8-2.3-.5-4.7 1.2-6 3.8"/>
-      </g>
+      <path fill="currentColor" d="M6 17C2 6 8 2 16 10Q22 8 28 10C36 2 42 6 38 17L42 28Q32 36 22 38Q12 36 2 28Z"/>
+      <path fill="#17122a" d="M9 15Q6 5 14 11ZM35 15Q38 5 30 11ZM5 27C7 16 14 13 22 20C30 13 37 16 39 27Q34 32 29 32Q22 28 15 32Q10 32 5 27ZM18.5 33Q22 31 25.5 33Q22 39 18.5 33Z"/>
       <g class="eye"><ellipse cx="14.3" cy="24" rx="5.7" ry="5.9" fill="currentColor"/><g class="pupils"><ellipse cx="14.9" cy="24.3" rx="2.7" ry="3.5" fill="#17122a"/><circle cx="13.9" cy="22.7" r="1.1" fill="currentColor"/></g></g>
       <g class="eye"><ellipse cx="29.7" cy="24" rx="5.7" ry="5.9" fill="currentColor"/><g class="pupils"><ellipse cx="29.1" cy="24.3" rx="2.7" ry="3.5" fill="#17122a"/><circle cx="28.1" cy="22.7" r="1.1" fill="currentColor"/></g></g>
     </svg>
@@ -233,7 +250,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=14';
+import init, { App } from './pkg/hearth.js?v=16';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -243,11 +260,29 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=14') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=16') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
 app.seed(Math.random() * 2 ** 32);
+
+const day = document.getElementById('day');
+const timeKey = 'baconeggs-time';
+function chooseDay(enabled) {
+  app.set_day(enabled);
+  document.body.classList.toggle('day', enabled);
+  day.setAttribute('aria-pressed', String(enabled));
+  day.title = enabled ? 'Switch to night mode' : 'Switch to day mode';
+}
+let savedTime;
+try { savedTime = localStorage.getItem(timeKey); } catch {}
+chooseDay(savedTime === 'day');
+day.addEventListener('click', () => {
+  const enabled = day.getAttribute('aria-pressed') !== 'true';
+  chooseDay(enabled);
+  try { localStorage.setItem(timeKey, enabled ? 'day' : 'night'); } catch {}
+});
+day.hidden = false;
 
 // The weather is a persistent preference, independent of the visitor queue.
 const weather = document.getElementById('weather');

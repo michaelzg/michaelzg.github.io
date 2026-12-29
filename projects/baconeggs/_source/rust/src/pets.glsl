@@ -106,13 +106,12 @@ void main() {
   vec3 col = base*mix(vec3(0.12,0.095,0.185),vec3(0.31,0.28,0.43),key);
   float reach = clamp(1.76 - d/4.4,0.,1.);
   float g = reach*(0.12+0.8*max(dot(n,L),0.))*uFire + 0.085*torn;
-  col = warmed(col,base,g);
+  col = daylight(warmed(col,base,g),base,key);
   col = mix(col,base*vec3(1.,0.88,0.76),eye);
   col = mix(col,rgb(0x1a0b17),ink);
   col = mix(col,rgb(0xffc07c),shine*cut(0.94,dot(n,normalize(L+v)))*reach);
   float rim = cut(0.64,1.-max(dot(n,v),0.)+0.12*torn)*smoothstep(0.,0.48,dot(n,L));
   col = mix(col,rgb(0xff9839)*uFire,0.76*rim*reach*(1.-eye));
-  col = mix(col,NIGHT,smoothstep(uDusk.x,uDusk.y,length(vW.xz)));
-  o = vec4(col,1.);
+  o = fadeGuest(col,smoothstep(uDusk.x,uDusk.y,length(vW.xz)));
   oG = vec4(0.);
 }

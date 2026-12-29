@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn daylight_reverses_mid_fade_and_settles_at_either_end() {
+    let mut light = light::Daylight::default();
+    assert_eq!(light.amount(), 0.);
+    light.select(true, false);
+    light.step(0.3);
+    let halfway = light.amount();
+    assert!(halfway > 0. && halfway < 1.);
+    light.select(false, false);
+    assert_eq!(light.amount(), halfway);
+    light.step(0.1);
+    assert!(light.amount() < halfway);
+    light.step(1.);
+    assert_eq!(light.amount(), 0.);
+    light.select(true, false);
+    light.step(1.);
+    assert_eq!(light.amount(), 1.);
+}
+
+#[test]
+fn instant_daylight_applies_before_drawing_in_clear_weather_and_rain() {
+    let mut light = light::Daylight::default();
+    let clear = weather::Weather::new(false);
+    let mut rain = weather::Weather::new(false);
+    rain.mist = 1.;
+    let clear_night = light.sky(&clear).horizon;
+    let rainy_night = light.sky(&rain).horizon;
+    light.select(true, true);
+    assert_eq!(light.amount(), 1.);
+    let rainy_day = light.sky(&rain).horizon;
+    assert!(light.sky(&clear).horizon.cmpgt(rainy_day).all());
+    assert!(rainy_day.cmpgt(rainy_night).all());
+    light.select(false, true);
+    assert_eq!(light.sky(&clear).horizon, clear_night);
+    assert_eq!(light.sky(&rain).horizon, rainy_night);
+}
+
+#[test]
 fn capped_canvas_can_change_fire_resolution_without_changing_buffer_size() {
     let dense = RenderSize::new(1200, 1000, 720.0);
     let expanded = RenderSize::new(1200, 1000, 840.0);
@@ -109,6 +146,54 @@ fn toss_framing_leaves_roomy_views_and_both_endpoints_alone() {
     assert_eq!(frame(32.0, 0.0), home);
     assert_eq!(frame(32.0, 1.0), home);
     assert_eq!(frame(64.0, 0.5), home);
+}
+
+#[test]
+fn the_thief_enters_once_and_stays_gone_after_the_retreat() {
+    let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
+    let mut last = raid.figure();
+    assert_eq!(last.dim, 1.0);
+    for frame in 1..=412 {
+        raid.t = frame as f32 / 20.0;
+        let pose = raid.figure();
+        let movement = pose.body.w_axis.distance(last.body.w_axis);
+        assert!(movement < 0.5, "jump at {}s", raid.t);
+        match raid.t {
+            t if t < 1.5 => assert!(pose.dim <= last.dim),
+            t if t < 15.0 => assert_eq!(pose.dim, 0.0),
+            t if t < 17.0 => assert!(pose.dim >= last.dim),
+            _ => {
+                assert_eq!(pose.dim, 1.0);
+                assert!(pose.body.w_axis.x < -8.0);
+            }
+        }
+        last = pose;
+    }
+}
+
+#[test]
+fn an_early_tap_sends_the_thief_straight_back_from_its_current_position() {
+    for tap in [0.85, 1.25, 3.5, 4.0, 5.1] {
+        let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
+        raid.t = tap;
+        let start = raid.figure();
+        let framing = raid.wide();
+        let flames = raid.hush();
+        assert!(raid.startle());
+        assert!(raid.figure().head.abs_diff_eq(start.head, 1e-5));
+        assert_eq!(raid.wide(), framing);
+        assert_eq!(raid.hush(), flames);
+        let mut last = start;
+        for _ in 0..120 {
+            raid.step(0.05);
+            let pose = raid.figure();
+            assert!(pose.body.w_axis.x < start.body.w_axis.x + 0.4);
+            assert!(pose.dim >= last.dim);
+            assert!(pose.head.w_axis.distance(last.head.w_axis) < 0.65);
+            last = pose;
+        }
+        assert_eq!(last.dim, 1.0);
+    }
 }
 
 #[test]

@@ -107,7 +107,7 @@ pub fn fs() -> String {
     format!(
         "{HEAD}{}",
         r#"
-uniform vec3 uCam;
+uniform vec3 uCam, uHorizon;
 uniform float uLight, uFade;
 in vec3 vW, vN; in vec2 vUv; flat in float vPart;
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
@@ -134,7 +134,7 @@ void main(){
     if (vPart == 3.0) col += vec3(0.96,0.98,0.79)*smoothstep(0.88,0.95,dot(n,normalize(v + moon)));
     col = mix(ink, col, smoothstep(0.28,0.5,face));
   }
-  o = vec4(mix(vec3(0.0119,0.0103,0.0319), col, uFade), 1.0);
+  o = vec4(mix(uHorizon, col, uFade), 1.0);
   oG = vec4(glow*uFade, 0.0);
 }"#
     )

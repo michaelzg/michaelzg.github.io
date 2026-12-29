@@ -318,9 +318,6 @@ fn camera_fov(aspect: f32) -> f32 {
     if aspect >= 1.0 { base } else { (2.0 * ((base * 0.5).tan() / aspect).atan()).min(75f32.to_radians()) }
 }
 
-/// The dark past the firelight. Matches NIGHT in the shaders and the page behind the canvas.
-const NIGHT: u32 = 0x1a1831;
-
 const NEAR_FAR: Vec2 = Vec2::new(0.2, 40.0);
 
 /// Seconds a bootprint takes to blow away, and the shader's names for them.
@@ -511,6 +508,7 @@ pub struct App {
     quad: Mesh,
     beetle: Mesh,
     perches: Vec<Vec3>,
+    daylight: light::Daylight,
     weather: weather::Weather,
     rain: rain::Rain,
     spray: rain::Spray,
@@ -914,6 +912,7 @@ impl App {
         let mut app = App {
             beetle,
             perches: Vec::new(),
+            daylight: light::Daylight::default(),
             weather: weather::Weather::new(reduced),
             rain: rain::Rain::new(reduced),
             spray: rain::Spray::new(&gl).map_err(err)?,
@@ -1264,6 +1263,11 @@ impl App {
     /// How much food is sizzling, from zero to one, as drawn in the last frame.
     pub fn sizzle(&self) -> f32 {
         self.sizzle
+    }
+
+    /// Restore the saved light before the first frame without playing the transition.
+    pub fn set_day(&mut self, day: bool) {
+        self.daylight.select(day, self.frames == 0 || self.reduced);
     }
 
     /// 0 clear, 1 automatic, 2 continuous rain.
@@ -1850,6 +1854,7 @@ impl App {
     }
 
     fn update(&mut self, dt: f32) {
+        self.daylight.step(dt);
         let previous_toss_time = self.clock - self.saute_t;
         self.clock += dt;
         self.time += if self.reduced { dt * 0.35 } else { dt };
@@ -2639,8 +2644,11 @@ impl App {
         self.flicker.clamp(min, 1.35)
     }
 
-    fn lights(&self, u: &gfx::U, cam: Vec3, vp: &Mat4, walk: Option<&Mat4>) {
+    fn lights(&self, u: &gfx::U, cam: Vec3, vp: &Mat4, walk: Option<&Mat4>, sky: &light::Sky) {
         u.m4("uViewProj", vp)
+            .f("uDay", sky.day)
+            .v3("uHorizon", sky.horizon)
+            .v2("uWeather", Vec2::new(sky.wet, sky.mist))
             .i("uShadow", 4)
             .i("uPaint", 5)
             .m4("uShadowM", &light::shadow_matrix())
@@ -2769,7 +2777,7 @@ impl App {
         });
         // Pose the visitor once. The shadows, paint and ink all use the same pose.
         let feet = self.visit.as_ref().and_then(Guest::hiker).filter(|v| v.walking()).map(Visit::feet);
-        let figure = self.visit.as_ref().and_then(Guest::thief).map(Raid::figure);
+        let figure = self.visit.as_ref().and_then(Guest::thief).map(Raid::figure).filter(|f| f.dim < 1.);
         let square = figure.as_ref().map_or(Vec3::X, |f| f.square);
         let cast = self.cast(feet.as_ref(), figure.as_ref());
         let gift = self.visit.as_ref().and_then(Guest::firewood);
@@ -2798,7 +2806,8 @@ impl App {
 
         gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.msaa.fb));
         gl.viewport(0, 0, w, h);
-        let bg = srgb(NIGHT).lerp(srgb(0x293e59), self.weather.mist);
+        let sky = self.daylight.sky(&self.weather);
+        let (day, bg) = (sky.day, sky.horizon);
         gl.depth_mask(true);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 0, &[bg.x, bg.y, bg.z, 1.0]);
         gl.clear_bufferfv_with_f32_array(GL::COLOR, 1, &[0.0, 0.0, 0.0, 0.0]);
@@ -2813,7 +2822,7 @@ impl App {
         // frame, even when dozens of stones and coals share the same shader.
         let p = &self.p;
         for prog in [&p.iron, &p.oil, &p.bacon, &p.white, &p.yolk, &p.ground, &p.wood] {
-            self.lights(&prog.bind(gl), cam, &vp, walk.as_ref());
+            self.lights(&prog.bind(gl), cam, &vp, walk.as_ref(), &sky);
         }
 
         let reply = self.visit.as_ref().and_then(Guest::firefly);
@@ -2823,10 +2832,6 @@ impl App {
         let kindling = gift.map_or(Vec4::ZERO, |v| v.light());
         for prog in [&p.iron, &p.wood, &p.ground] {
             prog.bind(gl).v4("uKindling", kindling).v4("uGreen", green).v4("uGold", gold).v4("uBreath", puff);
-        }
-
-        for prog in [&p.wood, &p.ground] {
-            prog.bind(gl).v2("uWeather", Vec2::new(self.weather.wet, self.weather.mist));
         }
 
         // ---- opaque cels
@@ -2914,7 +2919,7 @@ impl App {
                             let (at, side) = (f.body.w_axis.truncate(), f.square * 0.42);
                             let (a, b) = (at - side, at + side);
                             let shadow = Vec4::new(a.x, a.z, b.x, b.z);
-                            u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO);
+                            u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO).f("uWalk", 1. - f.dim);
                         }
                     }
                     Kind::Shell => {}
@@ -2923,8 +2928,21 @@ impl App {
             }
         }
 
+        // Draw the trees behind visitors before fading them into the clearing.
+        if sky.mist > 0. || day > 0. {
+            gl.disable(GL::CULL_FACE);
+            gl.enable(GL::BLEND);
+            gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
+            gl.depth_mask(false);
+            self.grove.draw(gl, &vp, cam, &sky);
+            gl.depth_mask(true);
+            gl.enable(GL::CULL_FACE);
+            gl.disable(GL::BLEND);
+        }
+
         // ---- whoever is passing
         if !cast.is_empty() {
+            if day > 0. { gl.enable(GL::BLEND); }
             let u = if let (Some(pair), Some(v)) = (&self.pets, nap) {
                 pair.paint(gl, v)
             } else if camper {
@@ -2932,7 +2950,7 @@ impl App {
                 u.f("uWarmth", gift.map_or(0., |v| v.warmth())).f("uOverhead", 0.);
                 u
             } else if figure.is_some() { self.p.fur.bind(gl) } else { self.p.boot.bind(gl) };
-            self.lights(&u, cam, &vp, walk.as_ref());
+            self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
             if let Some(f) = &figure {
                 u.v4("uEye", f.eyes).v4("uMien", f.mien).f("uDim", f.dim);
@@ -2941,7 +2959,9 @@ impl App {
                 if toast.is_some() && p.part >= 6. { continue; }
                 if camper || nap.is_some() { gl.front_face(pose.winding()); }
                 pose.send(&u);
-                u.m3("uNrmMat", &Mat3::from_mat4(pose.model)).f("uPart", p.part);
+                let normal = Mat3::from_mat4(pose.model);
+                let normal = if figure.is_some() && p.part == 1. { normal.inverse().transpose() } else { normal };
+                u.m3("uNrmMat", &normal).f("uPart", p.part);
                 p.mesh.draw(gl, GL::TRIANGLES);
             }
             gl.front_face(GL::CCW);
@@ -2949,7 +2969,7 @@ impl App {
 
         if let (Some(v), Some((_, prog))) = (toast, &self.toast) {
             let u = prog.bind(gl);
-            self.lights(&u, cam, &vp, walk.as_ref());
+            self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             v.paint(&u);
             for (p, pose) in cast.iter().filter(|(p, _)| p.part >= 6.) {
                 gl.front_face(pose.winding());
@@ -2960,11 +2980,12 @@ impl App {
             gl.front_face(GL::CCW);
         }
 
+        gl.disable(GL::BLEND);
         let pitch = tarp::Pitch::new(&self.weather);
         let pulling = pitch.hand(&self.weather, cam);
         if let Some(hand) = &pulling {
             let u = p.camper.bind(gl);
-            self.lights(&u, cam, &vp, None);
+            self.lights(&u, cam, &vp, None, &sky);
             u.v3("uSmear", Vec3::ZERO).f("uWarmth", 0.62).f("uOverhead", 1.);
             gl.front_face(hand.winding());
             hand.send(&u);
@@ -2979,7 +3000,7 @@ impl App {
         // ---- raw eggs falling in their shells (during a refill)
         if let (false, Some(mi)) = (self.shells.is_empty(), self.shell_mesh) {
             let u = self.p.shell.bind(gl);
-            self.lights(&u, cam, &vp, walk.as_ref());
+            self.lights(&u, cam, &vp, walk.as_ref(), &sky);
             u.v3("uSmear", Vec3::ZERO).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO);
             for m in &self.shells {
                 u.m4("uModel", m).m3("uNrmMat", &Mat3::from_mat4(*m).inverse().transpose());
@@ -2989,7 +3010,7 @@ impl App {
             }
             gl.cull_face(GL::FRONT);
             let h = self.p.hull.bind(gl);
-            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO).f("uWidth", 1.8 * dpr).v3("uCol", srgb(0x4a2018)).v4("uDusk", Vec4::ZERO).v3("uSmear", Vec3::ZERO).i("uPaint", 5);
+            h.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDeform", Vec4::ZERO).v2("uWob", Vec2::ZERO).f("uWidth", 1.8 * dpr).v3("uCol", srgb(0x4a2018)).f("uDusk", 0.).v3("uSmear", Vec3::ZERO).i("uPaint", 5);
             for m in &self.shells {
                 h.m4("uModel", m).m3("uNrmMV", &Mat3::from_mat4(view * *m).inverse().transpose());
                 for prim in &self.meshes[mi] {
@@ -3002,7 +3023,7 @@ impl App {
         // ---- ink: a darker mix of each thing's own colour, swelling and thinning like a pen
         gl.cull_face(GL::FRONT);
         let u = self.p.hull.bind(gl);
-        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).v4("uDusk", Vec4::ZERO).i("uPaint", 5);
+        u.m4("uView", &view).m4("uProj", &proj).v2("uRes", res).f("uTime", tt).f("uDusk", 0.).i("uPaint", 5);
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
             let model = self.nodes[ni].world;
@@ -3038,8 +3059,10 @@ impl App {
             gl.front_face(GL::CCW);
         }
         let raid = figure.as_ref().map(|f| f.dim);
+        if day > 0. && !cast.is_empty() { gl.enable(GL::BLEND); }
+        u.v3("uHorizon", bg).f("uDay", day);
         for (p, pose) in &cast {
-            // the pen each part is drawn with, and where the night swallows it
+            // the pen each part is drawn with, and where it fades into the distance
             let (w, col) = if toast.is_some() && p.part >= 6. {
                 gl.front_face(pose.winding());
                 toast::INK[p.part as usize - 6]
@@ -3054,25 +3077,25 @@ impl App {
             } else {
                 [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize]
             };
-            let at = if pose.deform.x == 4.0 { pose.limb.z_axis } else { pose.model.w_axis.truncate() };
-            let dark = if raid.is_some() { (2.95, 4.6) } else if nap.is_some() { pets::DUSK } else { (3.7, 8.6) };
-            let far = smooth(dark.0, dark.1, Vec2::new(at.x, at.z).length()).max(raid.unwrap_or(0.0)).max(0.001);
-            if raid.is_some() && far > 0.93 {
-                continue;
-            }
+            let far = raid.unwrap_or_else(|| {
+                let at = if pose.deform.x == 4.0 { pose.limb.z_axis } else { pose.model.w_axis.truncate() };
+                let dark = if nap.is_some() { pets::DUSK } else { (3.7, 8.6) };
+                smooth(dark.0, dark.1, Vec2::new(at.x, at.z).length()).max(0.001)
+            });
             pose.send(&u);
             u.m3("uNrmMV", &Mat3::from_mat4(view * pose.model).inverse().transpose());
-            u.f("uWidth", w * dpr).v3("uCol", srgb(col)).v4("uDusk", srgb(NIGHT).extend(far));
+            u.f("uWidth", w * dpr).v3("uCol", srgb(col)).f("uDusk", far);
             p.mesh.draw(gl, GL::TRIANGLES);
         }
         gl.front_face(GL::CCW);
         gl.cull_face(GL::BACK);
+        gl.disable(GL::BLEND);
 
         if let Some(v) = reply {
             gl.disable(GL::CULL_FACE);
             let (model, wing) = v.insect(green.truncate());
             self.p.beetle.bind(gl).m4("uViewProj", &vp).m4("uModel", &model)
-                .v3("uCam", cam).f("uWing", wing).f("uLight", green.w).f("uFade", v.fade());
+                .v3("uCam", cam).v3("uHorizon", bg).f("uWing", wing).f("uLight", green.w).f("uFade", v.fade());
             self.beetle.draw(gl, GL::TRIANGLES);
 
             gl.enable(GL::BLEND);
@@ -3100,10 +3123,9 @@ impl App {
         gl.enable(GL::BLEND);
         gl.blend_func_separate(GL::SRC_ALPHA, GL::ONE_MINUS_SRC_ALPHA, GL::ZERO, GL::ONE);
         gl.depth_mask(false);
-        self.grove.draw(gl, &vp, cam, self.weather.mist);
-        self.tarp.draw(gl, &vp, cam, &self.weather, &pitch);
+        self.tarp.draw(gl, &vp, cam, &self.weather, &pitch, day);
         gl.depth_mask(false);
-        self.spray.draw(gl, &self.rain, &self.weather, &vp, cam, right);
+        self.spray.draw(gl, &self.rain, &sky, &vp, cam, right);
         gl.enable(GL::CULL_FACE);
         gl.disable(GL::BLEND);
 
@@ -3131,6 +3153,7 @@ impl App {
             gl.bind_framebuffer(GL::FRAMEBUFFER, Some(&rt.flat));
             gl.enable(GL::BLEND);
             gl.disable(GL::CULL_FACE);
+            self.p.dust.bind(gl).v3("uHorizon", bg).f("uDay", day);
             self.dust.draw(gl, &self.p.dust, &view, &proj, true, self.fire_level(), tt);
             gl.enable(GL::CULL_FACE);
             gl.active_texture(GL::TEXTURE3);
@@ -3332,7 +3355,7 @@ impl App {
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.half_a.tex));
         gl.active_texture(GL::TEXTURE2);
         gl.bind_texture(GL::TEXTURE_2D, Some(&rt.q_a.tex));
-        u.i("uScene", 0).i("uB1", 1).i("uB2", 2).f("uStrength", 0.50 + 0.14 * self.flare).f("uTime", tt).v2("uRes", res).f("uDpr", dpr);
+        u.i("uScene", 0).i("uB1", 1).i("uB2", 2).f("uStrength", 0.50 - 0.18 * day + 0.14 * self.flare).f("uTime", tt).v2("uRes", res).f("uDpr", dpr);
         gl.draw_arrays(GL::TRIANGLES, 0, 3);
         for unit in [GL::TEXTURE2, GL::TEXTURE1, GL::TEXTURE0] {
             gl.active_texture(unit);
