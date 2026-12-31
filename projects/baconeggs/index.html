@@ -39,7 +39,7 @@
     filter: drop-shadow(0 0 1.5px #0e0a1c);
   }
   @media (max-height: 480px) { #hint { left: 30px; } }
-  #controls:has([aria-expanded="true"], #notice:not(:empty)) #hint { visibility: hidden; }
+  #controls:has([aria-expanded="true"], #notice:not(:empty), #pets[data-state="here"]) #hint { visibility: hidden; }
   #hint.show { opacity: .85; animation: sway 2.6s ease-in-out infinite; }
   @keyframes sway { 0%,100% { transform: translateX(-50%) rotate(-10deg); } 50% { transform: translateX(-50%) rotate(10deg); } }
 
@@ -209,7 +209,7 @@
       </g>
     </svg>
   </button>
-  <button type="button" id="pets" aria-label="A Fireside Nap with the cat and dog" title="A Fireside Nap">
+  <button type="button" id="pets" aria-label="A Fireside Nap with visiting pets" title="A Fireside Nap">
     <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
       <g class="print" transform="rotate(-12 22 22)">
         <path d="M9 30c.8-3 4-4.5 6.3-8 3.5-5.5 9.9-5.5 13.4 0 2.3 3.5 5.5 5 6.3 8 1.3 5.6-4 8.2-8.7 6.2a11 11 0 0 0-8.6 0C13 38.2 7.7 35.6 9 30Z"/>
@@ -287,7 +287,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=22';
+import init, { App } from './pkg/hearth.js?v=23';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -297,7 +297,7 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
 const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
 const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=22') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=23') }),
   bytes('./campfire.glb'),
 ]);
 const app = new App(canvas, glb, reduced);
@@ -475,7 +475,7 @@ const firewood = document.getElementById('firewood');
 const toast = document.getElementById('toast');
 const pets = document.getElementById('pets');
 const owl = document.getElementById('owl');
-let visitors, camper, breakfast, pair, pepper;
+let visitors, camper, breakfast, petModels, pepper;
 function loadVisitors() {
   // A missing sleeve should never prevent the other visitors coming.
   camper ??= bytes('./camper.glb?v=7')
@@ -492,7 +492,7 @@ function loadVisitors() {
       app.toast_unavailable();
       console.warn('No toast this morning.', error);
     });
-  pair ??= bytes('./pets.glb')
+  petModels ??= bytes('./pets.glb')
     .then(data => app.add_pets(data))
     .catch(error => {
       pets.hidden = true;

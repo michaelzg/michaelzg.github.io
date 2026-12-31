@@ -411,7 +411,7 @@ export class App {
         return ret;
     }
     /**
-     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 cat and dog, 6 owl). They come at once, or as soon as the fire is free.
+     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl). They come at once, or as soon as the fire is free.
      * @param {number} kind
      */
     send_for(kind) {

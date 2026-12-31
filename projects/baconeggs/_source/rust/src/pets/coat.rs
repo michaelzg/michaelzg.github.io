@@ -2,7 +2,7 @@
 //! depth, paint and ink passes. UV.x identifies the run and distance along
 //! it, UV.y goes from the underside to the crest of the coat.
 
-use super::{Animal, PI, TAU};
+use super::{Animal, Fur, PI, TAU};
 use glam::{vec3, Vec3, Vec4};
 
 pub(super) struct Coat {
@@ -53,7 +53,7 @@ impl Coat {
         }
     }
 
-    pub fn pose(pet: &Animal, topology: bool) -> Self {
+    pub fn pose(pet: &Animal, fur: Fur, topology: bool) -> Self {
         let mut skin = Self {
             topology,
             vertices: Vec::with_capacity(3600),
@@ -71,7 +71,7 @@ impl Coat {
             let mut p = hip.lerp(chest, k);
             // Continue along each tangent to round the ends of the spine.
             p.x = (1. - curl) * (-0.39 + (0.75 + 0.105 * pet.stretch) * k + 0.25 * cap)
-                + curl * (0.05 + 0.415 * s + 0.27 * cap * c);
+                + curl * (0.05 + 0.415 * s + 0.27 * cap * c) - 0.16 * pet.sitting * k;
             p.z = curl * (0.343 - 0.415 * c + 0.27 * cap * s);
             let arch = (PI * k).sin();
             p.y += (0.025 + 0.027 * curl) * arch * arch;
@@ -108,7 +108,15 @@ impl Coat {
         }
         let tail = tail(pet);
         skin.sweep(4., 40, 16, Vec3::Z, |u| {
-            let r = if pet.dog { 0.079 + 0.069 * (PI * u).sin() } else { 0.09 };
+            let plume = (PI * u).sin();
+            let r = match fur {
+                Fur::Ragdoll | Fur::Snow | Fur::Van => 0.09 + 0.061 * plume,
+                Fur::SealPoint | Fur::Bengal => 0.072,
+                Fur::Golden | Fur::Husky | Fur::Shiba => 0.094 + 0.091 * plume,
+                Fur::Dalmatian | Fur::Beagle => 0.091 - 0.042 * u,
+                Fur::Pied => 0.079 + 0.069 * plume,
+                _ => 0.09,
+            };
             tail[(u * 40.).round() as usize].extend(r * (1. - u.powi(12)).max(0.).sqrt())
         });
         skin

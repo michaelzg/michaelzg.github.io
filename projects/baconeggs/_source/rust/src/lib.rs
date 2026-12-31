@@ -659,7 +659,7 @@ pub struct App {
     visitors: Option<Visitors>,
     camper: Vec<Piece>,
     toast: Option<(Vec<Piece>, Prog)>,
-    pets: Option<pets::Pair>,
+    pets: Option<pets::Pets>,
     owl: Option<owl::Pepper>,
     beds: [firewood::Bed; 2],
     timber: [charcoal::Timber; 2],
@@ -1260,7 +1260,7 @@ impl App {
     }
 
     pub fn add_pets(&mut self, glb: &[u8]) -> Result<(), JsValue> {
-        self.pets = Some(pets::Pair::load(&self.gl, glb).map_err(err)?);
+        self.pets = Some(pets::Pets::load(&self.gl, glb).map_err(err)?);
         Ok(())
     }
 
@@ -1277,7 +1277,7 @@ impl App {
         if self.sent_for == Some(owl::KIND) { self.sent_for = None; }
     }
 
-    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 cat and dog, 6 owl). They come at once, or as soon as the fire is free.
+    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl). They come at once, or as soon as the fire is free.
     pub fn send_for(&mut self, kind: usize) {
         if kind < guest::KINDS && self.on_stage() != kind as i32 {
             self.sent_for = Some(kind);
@@ -1857,7 +1857,7 @@ impl App {
             return owl.framing(aspect, self.target, self.radius, view);
         }
         if let Guest::Pets(nap) = v {
-            return nap.framing(aspect, self.target, self.radius, view);
+            return nap.framing(Vec2::new(self.css_w, self.css_h), self.target, self.radius, view);
         }
         if let Guest::Toast(toast) = v {
             return toast.framing(aspect, self.target, self.radius, view);
@@ -2544,8 +2544,10 @@ impl App {
                 )));
                 true
             }
-            pets::KIND if self.pets.is_some() => {
-                self.begin(Guest::Pets(pets::Nap::new(self.theta, self.phi, self.radius, self.reduced)));
+            pets::KIND => {
+                let Some(pets) = &mut self.pets else { return };
+                let guests = pets.choose(&mut self.rng);
+                self.begin(Guest::Pets(pets::Nap::new(self.theta, self.phi, self.radius, self.reduced, guests)));
                 true
             }
             toast::KIND if self.toast.is_some() && !self.camper.is_empty() => {
@@ -2776,8 +2778,8 @@ impl App {
             out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
         } else if let (Some(v), Some(owl)) = (self.visit.as_ref().and_then(Guest::owl), &self.owl) {
             owl.cast(v, &mut out);
-        } else if let (Some(v), Some(pair)) = (self.visit.as_ref().and_then(Guest::pets), &self.pets) {
-            pair.cast(&self.gl, v, &mut out);
+        } else if let (Some(v), Some(pets)) = (self.visit.as_ref().and_then(Guest::pets), &self.pets) {
+            pets.cast(&self.gl, v, &mut out);
         } else if let (Some(v), Some((kit, _))) = (self.visit.as_ref().and_then(Guest::toast), &self.toast) {
             v.cast(kit, &self.camper, &mut out);
         } else if let Some(v) = self.visit.as_ref().and_then(Guest::firewood) {
@@ -3011,6 +3013,11 @@ impl App {
                             let fresh = 1.0 - smooth(0.45, 1.0, (self.clock - born) / PRINT_LIFE);
                             u.v4(name, at.truncate().extend(at.w * fresh.max(0.01)));
                         }
+                        if let Some(v) = nap {
+                            v.shadows(&u);
+                        } else {
+                            u.i("uPetCount", 0);
+                        }
                         if let Some(w) = &walker {
                             let [a, b] = &w.feet;
                             u.f("uWalk", w.opacity);
@@ -3019,9 +3026,6 @@ impl App {
                             let (a, b) = (v.feet(), v.right() * 0.33);
                             let shadow = Vec4::new(a.x - b.x, a.z - b.z, a.x + b.x, a.z + b.z);
                             u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO).f("uWalk", 1. - v.dusk());
-                        } else if let Some(v) = nap {
-                            let [a, b] = v.shadows();
-                            u.v4("uSole0", a).v4("uSole1", b).v2("uLift", Vec2::ZERO);
                         } else if camper {
                             u.v2("uLift", Vec2::splat(1.));
                         } else if let Some(f) = &figure {
@@ -3063,8 +3067,8 @@ impl App {
             }
             let u = if let (Some(owl), Some(v)) = (&self.owl, shelter) {
                 owl.paint(gl, v)
-            } else if let (Some(pair), Some(v)) = (&self.pets, nap) {
-                pair.paint(gl, v)
+            } else if let (Some(pets), Some(_)) = (&self.pets, nap) {
+                pets.paint(gl)
             } else if camper {
                 let u = self.p.camper.bind(gl);
                 u.f("uWarmth", gift.map_or(0., |v| v.warmth()))
@@ -3201,7 +3205,7 @@ impl App {
             } else {
                 [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize]
             };
-            let far = nap.map_or_else(|| shelter.map_or(raid.unwrap_or(0.), |v| v.dusk()), |v| v.dusk(p.part >= 5.));
+            let far = nap.map_or_else(|| shelter.map_or(raid.unwrap_or(0.), |v| v.dusk()), |_| pose.flop.x);
             pose.send(&u);
             u.m3("uNrmMV", &Mat3::from_mat4(view * pose.model).inverse().transpose());
             u.f("uWidth", w * dpr).v3("uCol", srgb(col)).f("uDusk", far);

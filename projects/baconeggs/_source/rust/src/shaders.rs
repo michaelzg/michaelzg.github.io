@@ -795,6 +795,7 @@ uniform vec4 uSocket;                          // the gap a stone left: x, z, ra
 uniform float uBootScale;
 uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
 uniform int uPrints; uniform vec4 uSole0; uniform vec4 uSole1; uniform vec2 uLift;
+uniform int uPetCount; uniform vec4 uPet[4];
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // how far past the log this is on the side away from the fire, inside the fan of its shadow
 float behind(vec2 p, vec4 g, float r, vec2 f){
@@ -842,7 +843,14 @@ void main(){
   { vec4 L0 = uLog0; float seg = sdSeg(p, L0.xy, L0.zw) - uLogR.x; float seg1 = sdSeg(p, uLog1.xy, uLog1.zw) - uLogR.y; far0 = min(seg + shade.x, seg1 + shade.y); }
   float inShade = cut(0.0, sh + brush*0.10)*(1.0 - cut(0.62 + brush*0.5, far0));
   g -= inShade*0.36;
-  if (uWalk > 0.0 && min(uLift.x, uLift.y) < 1.0) {                                                     // boots throw long shadows out from the fire
+  if (uPetCount > 0) {
+    float shade = 0.;
+    for (int i=0; i<uPetCount; i++) {
+      float s = behind(p, uPet[i], 0.05, uFirePos.xz);
+      shade = max(shade, cut(0., min(s+0.12, 2.6-length(p-uPet[i].xy)) + brush*0.16));
+    }
+    g -= shade*0.30;
+  } else if (uWalk > 0.0 && min(uLift.x, uLift.y) < 1.0) {                                              // boots throw long shadows out from the fire
     float s0 = behind(p, uSole0, 0.05, uFirePos.xz), s1 = behind(p, uSole1, 0.05, uFirePos.xz);
     float b = max(cut(0.0, min(s0 + 0.12, 2.6 - uLift.x*3.0 - length(p - uSole0.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.x)),
                   cut(0.0, min(s1 + 0.12, 2.6 - uLift.y*3.0 - length(p - uSole1.xy)) + brush*0.16)*(1.0 - smoothstep(0.1, 0.7, uLift.y)));
