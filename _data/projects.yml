@@ -6,7 +6,7 @@
 # still comes to life without a jump.
 
 - slug: catastrophe
-  title: CATastrophe
+  title: Catastrophe
   size: full
   accent: "#FFBE32"
   launch_url: https://catastrophe.michaelzg.com/
@@ -21,23 +21,26 @@
   accent: "#D6AD58"
   launch_url: https://pandamonium.michaelzg.com/
   action: Play game
-  preview_image: /assets/img/projects/pandamonium.webp
-  preview_position: 66% 62%
+  preview_image: /assets/img/projects/pandamonium.webp?v=2
+  preview_gif: /assets/img/projects/pandamonium.gif
+  preview_position: 72% 50%
 
 - slug: christmas
   title: Christmas
   accent: "#FFCE56"
   path: /christmas/
   action: Open card
-  preview_image: /assets/img/projects/christmas.webp
-  preview_position: 61% 50%
+  preview_image: /assets/img/projects/christmas.webp?v=2
+  preview_gif: /assets/img/projects/christmas.gif
+  preview_position: 50% 50%
 
 - slug: baconeggs
   title: Bacon and Eggs
   accent: "#E8702A"
   path: /projects/baconeggs/
-  preview_image: /assets/img/projects/baconeggs.webp?v=2
-  preview_position: 50% 55%
+  preview_image: /assets/img/projects/baconeggs.webp?v=3
+  preview_gif: /assets/img/projects/baconeggs.gif
+  preview_position: 50% 50%
 
 - slug: nightowl
   title: Night Owl
@@ -45,8 +48,9 @@
   accent: "#9B87F5"
   launch_url: https://nightowl.michaelzg.com/
   action: Explore
-  preview_image: /assets/img/projects/nightowl.webp
-  preview_position: 50% 4%
+  preview_image: /assets/img/projects/nightowl.webp?v=2
+  preview_gif: /assets/img/projects/nightowl.gif
+  preview_position: 66% 50%
 
 - slug: strawberrymatcha
   title: Strawberry Matcha
@@ -55,6 +59,7 @@
   launch_url: https://strawberrymatcha.michaelzg.com/
   action: Watch film
   preview_image: /assets/img/projects/strawberrymatcha.webp
+  preview_gif: /assets/img/projects/strawberrymatcha.gif
   preview_position: 48% 50%
 
 - slug: wind
@@ -63,8 +68,9 @@
   accent: "#8FC4DE"
   path: /projects/wind/
   action: See the wind
-  preview_image: /assets/img/projects/wind.webp
-  preview_position: 50% 50%
+  preview_image: /assets/img/projects/wind.webp?v=2
+  preview_gif: /assets/img/projects/wind.gif
+  preview_position: 70% 50%
 
 - slug: h3-atlas
   title: H3 Atlas Lab
