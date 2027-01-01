@@ -146,9 +146,10 @@
     document.addEventListener('site:themechange', syncThemeMedia);
   }
 
-  // Project tiles with a GIF play it under the pointer or keyboard focus, and
-  // go back to the still afterwards. Nothing downloads until then.
-  function initProjectGifs() {
+  // Project tiles with a clip play it, and go back to the still afterwards: the
+  // GIF under the pointer or keyboard focus, or a lighter copy as you scroll on
+  // a touch screen. Nothing downloads until then.
+  function initProjectClips() {
     if (!window.matchMedia) {
       return;
     }
@@ -156,49 +157,115 @@
     var canHover = window.matchMedia('(hover: hover) and (pointer: fine)');
     var calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-    document.querySelectorAll('.project-card__media img[data-gif]').forEach(function(still) {
+    var tiles = Array.from(document.querySelectorAll('.project-card__media img[data-gif]')).map(function(still) {
       var card = still.closest('.project-card');
       var link = card.querySelector('.project-card__link');
-      var gif = null;
+      var clip = null;
 
-      function start() {
-        if (calm.matches || gif) {
+      function start(src) {
+        if (calm.matches || clip) {
           return;
         }
-        // A new image each time, so the GIF starts from its first frame. The
-        // still stays up until the whole GIF is here.
-        var next = gif = new Image();
-        next.className = 'project-card__gif';
+        // A new image each time, so the clip starts from its first frame. The
+        // still stays up until the whole clip is here.
+        var next = clip = new Image();
+        next.className = 'project-card__clip';
         next.alt = '';
         next.onload = function() {
-          if (gif === next) {
+          if (clip === next) {
             still.after(next);
           }
         };
         next.onerror = stop;
-        next.src = still.dataset.gif;
+        next.src = src;
       }
 
       function stop() {
-        if (gif) {
-          gif.remove();
-          gif = null;
+        if (clip) {
+          clip.remove();
+          clip = null;
         }
       }
 
       card.addEventListener('mouseenter', function() {
         if (canHover.matches) {
-          start();
+          start(still.dataset.gif);
         }
       });
-      card.addEventListener('mouseleave', stop);
+      card.addEventListener('mouseleave', function() {
+        if (canHover.matches) {
+          stop();
+        }
+      });
       link.addEventListener('focus', function() {
         if (link.matches(':focus-visible')) {
-          start();
+          start(still.dataset.gif);
         }
       });
-      link.addEventListener('blur', stop);
+      link.addEventListener('blur', function() {
+        if (canHover.matches) {
+          stop();
+        }
+      });
+
+      return {
+        card: card,
+        start: function() { start(still.dataset.touchClip || still.dataset.gif); },
+        stop: stop
+      };
     });
+
+    if (tiles.length) {
+      playOnScroll(tiles, canHover);
+    }
+  }
+
+  // Without a pointer to hover, the row at the reading line plays. The line runs
+  // from the top of the screen to the bottom as the page scrolls from start to
+  // end, so every row gets its turn whatever the height of the screen.
+  function playOnScroll(tiles, canHover) {
+    var playing = [];
+    var settle = 0;
+
+    function rowAtLine() {
+      var room = document.documentElement.scrollHeight - window.innerHeight;
+      var line = window.innerHeight * (room > 0 ? Math.min(1, Math.max(0, window.scrollY / room)) : 0);
+      var nearest = Infinity;
+      var row = [];
+
+      tiles.forEach(function(tile) {
+        var box = tile.card.getBoundingClientRect();
+        var away = Math.round(Math.max(box.top - line, line - box.bottom, 0));
+        if (box.bottom <= 0 || box.top >= window.innerHeight || away > nearest) {
+          return;
+        }
+        row = away < nearest ? [tile] : row.concat(tile);
+        nearest = away;
+      });
+      return row;
+    }
+
+    function update() {
+      var row = canHover.matches || document.hidden ? [] : rowAtLine();
+      playing.forEach(function(tile) {
+        if (row.indexOf(tile) < 0) {
+          tile.stop();
+        }
+      });
+      row.forEach(function(tile) { tile.start(); });
+      playing = row;
+    }
+
+    // A moment's rest first, so a fast flick past a row doesn't download it.
+    function queue() {
+      clearTimeout(settle);
+      settle = setTimeout(update, 120);
+    }
+
+    window.addEventListener('scroll', queue, { passive: true });
+    window.addEventListener('resize', queue);
+    document.addEventListener('visibilitychange', queue);
+    queue();
   }
 
   function boot() {
@@ -206,7 +273,7 @@
     initThemeToggle();
     initHeadingAnchors();
     initThemeMedia();
-    initProjectGifs();
+    initProjectClips();
   }
 
   if (document.readyState === 'loading') {

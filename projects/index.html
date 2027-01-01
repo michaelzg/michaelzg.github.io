@@ -27,6 +27,7 @@ description: Interactive projects and software experiments.
             <img
               src="{{ project.preview_image | prepend: site.baseurl }}"
               {% if project.preview_gif %}data-gif="{{ project.preview_gif | prepend: site.baseurl }}"{% endif %}
+              {% if project.preview_touch %}data-touch-clip="{{ project.preview_touch | prepend: site.baseurl }}"{% endif %}
               alt=""
               width="960"
               height="540"

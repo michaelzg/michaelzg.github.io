@@ -930,8 +930,8 @@ html.dark .global-theme-toggle {
     filter var(--duration-ui) ease;
 }
 
-// The GIF lies over its still.
-.project-card__media .project-card__gif {
+// The clip lies over its still.
+.project-card__media .project-card__clip {
   position: absolute;
   inset: 0;
 }
@@ -1115,6 +1115,22 @@ html.dark .global-theme-toggle {
 }
 
 @media screen and (max-width: 29em) {
+  // On a tile half a phone wide, one small line keeps the title off the picture.
+  .project-card:not(.project-card--full, .project-card--wide) {
+    .project-card__content {
+      padding: 0.55rem 0.6rem;
+    }
+
+    .project-card__title {
+      font-size: clamp(0.72rem, 3.9vw, 0.95rem);
+    }
+
+    .project-card__open {
+      margin-top: 0.3rem;
+      font-size: 0.62rem;
+    }
+  }
+
   .site-header {
     padding-inline: 1rem;
   }

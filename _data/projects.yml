@@ -2,8 +2,9 @@
 # tile takes two columns, and two half tiles share a row. On phones a lone
 # last tile takes its row.
 #
-# preview_gif plays on hover. Its first frame should match preview_image, so the
-# still comes to life without a jump.
+# preview_gif plays on hover. preview_touch is the same clip as a lighter
+# animated WebP, and plays as you scroll on a touch screen. The first frame of
+# both should match preview_image, so the still comes to life without a jump.
 
 - slug: catastrophe
   title: Catastrophe
@@ -11,8 +12,9 @@
   accent: "#FFBE32"
   launch_url: https://catastrophe.michaelzg.com/
   action: Play game
-  preview_image: /assets/img/projects/catastrophe.webp?v=2
-  preview_gif: /assets/img/projects/catastrophe.gif
+  preview_image: /assets/img/projects/catastrophe.webp?v=3
+  preview_gif: /assets/img/projects/catastrophe.gif?v=2
+  preview_touch: /assets/img/projects/catastrophe-touch.webp
   preview_position: 58% 50%
 
 - slug: pandamonium
@@ -23,6 +25,7 @@
   action: Play game
   preview_image: /assets/img/projects/pandamonium.webp?v=2
   preview_gif: /assets/img/projects/pandamonium.gif
+  preview_touch: /assets/img/projects/pandamonium-touch.webp
   preview_position: 72% 50%
 
 - slug: christmas
@@ -32,6 +35,7 @@
   action: Open card
   preview_image: /assets/img/projects/christmas.webp?v=2
   preview_gif: /assets/img/projects/christmas.gif
+  preview_touch: /assets/img/projects/christmas-touch.webp
   preview_position: 50% 50%
 
 - slug: baconeggs
@@ -40,6 +44,7 @@
   path: /projects/baconeggs/
   preview_image: /assets/img/projects/baconeggs.webp?v=3
   preview_gif: /assets/img/projects/baconeggs.gif
+  preview_touch: /assets/img/projects/baconeggs-touch.webp
   preview_position: 50% 50%
 
 - slug: nightowl
@@ -49,7 +54,8 @@
   launch_url: https://nightowl.michaelzg.com/
   action: Explore
   preview_image: /assets/img/projects/nightowl.webp?v=2
-  preview_gif: /assets/img/projects/nightowl.gif
+  preview_gif: /assets/img/projects/nightowl.gif?v=2
+  preview_touch: /assets/img/projects/nightowl-touch.webp
   preview_position: 66% 50%
 
 - slug: strawberrymatcha
@@ -60,6 +66,7 @@
   action: Watch film
   preview_image: /assets/img/projects/strawberrymatcha.webp
   preview_gif: /assets/img/projects/strawberrymatcha.gif
+  preview_touch: /assets/img/projects/strawberrymatcha-touch.webp
   preview_position: 48% 50%
 
 - slug: wind
@@ -70,6 +77,7 @@
   action: See the wind
   preview_image: /assets/img/projects/wind.webp?v=2
   preview_gif: /assets/img/projects/wind.gif
+  preview_touch: /assets/img/projects/wind-touch.webp
   preview_position: 70% 50%
 
 - slug: h3-atlas
