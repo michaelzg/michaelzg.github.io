@@ -2,7 +2,8 @@
 # tile takes two columns, and two half tiles share a row. On phones a lone
 # last tile takes its row.
 #
-# preview_gif plays on hover. preview_touch is the same clip as a lighter
+# preview_gif plays on hover. It can be a GIF, or an animated WebP for a clip
+# with lots of color and detail. preview_touch is the same clip as a lighter
 # animated WebP, and plays as you scroll on a touch screen. The first frame of
 # both should match preview_image, so the still comes to life without a jump.
 
@@ -23,10 +24,10 @@
   accent: "#D6AD58"
   launch_url: https://pandamonium.michaelzg.com/
   action: Play game
-  preview_image: /assets/img/projects/pandamonium.webp?v=2
-  preview_gif: /assets/img/projects/pandamonium.gif
-  preview_touch: /assets/img/projects/pandamonium-touch.webp
-  preview_position: 72% 50%
+  preview_image: /assets/img/projects/pandamonium.webp?v=3
+  preview_gif: /assets/img/projects/pandamonium-hover.webp
+  preview_touch: /assets/img/projects/pandamonium-touch.webp?v=2
+  preview_position: 50% 50%
 
 - slug: christmas
   title: Christmas
