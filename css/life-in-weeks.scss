@@ -235,6 +235,11 @@ button.liw-legend-item:focus-visible {
 .liw-keyboard-help {
   font: 400 0.75rem/1.6 var(--font-mono);
   color: var(--color-text-secondary);
+
+  // Arrow keys mean nothing on a touch screen; screen readers still get the text.
+  @media (hover: none) and (pointer: coarse) {
+    display: none;
+  }
 }
 
 /*
