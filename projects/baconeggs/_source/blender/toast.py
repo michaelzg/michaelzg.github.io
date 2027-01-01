@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 import camper
 from camper import Surface, TAU, smooth
 
-OUT = os.path.normpath(os.path.join(HERE, "..", "..", "toast.glb"))
+OUT = os.path.normpath(os.path.join(HERE, "..", "models", "toast.glb"))
 
 
 def hands():

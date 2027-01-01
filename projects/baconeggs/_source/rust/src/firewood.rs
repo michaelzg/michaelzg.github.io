@@ -826,26 +826,17 @@ mod tests {
 
     #[test]
     fn the_eyes_close_with_the_lids_and_reopen_before_leaving() {
-        let file = gltf::Gltf::from_slice(include_bytes!("../../../camper.glb")).unwrap();
+        let model = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         for name in ["M_Face", "M_Hair", "M_Ink", "M_Eye"] {
-            let part = file.meshes().flat_map(|m| m.primitives()).find(|p| p.material().name() == Some(name)).unwrap();
-            let read = part.reader(|_| file.blob.as_deref());
-            let vertices = read.read_positions().unwrap().count();
-            if name != "M_Ink" {
-                assert_eq!(read.read_colors(0).unwrap().into_rgb_f32().count(), vertices);
-            }
+            let part = model.meshes.iter().flatten().find(|p| p.material == name).unwrap();
+            assert_eq!(part.color.is_some(), name != "M_Ink");
             let count = match name { "M_Face" => 2, "M_Hair" => 0, _ => 1 };
-            assert_eq!(read.read_morph_targets().count(), count);
-            for (position, normal, _) in read.read_morph_targets() {
-                assert_eq!(position.unwrap().count(), vertices);
-                assert_eq!(normal.unwrap().count(), vertices);
-            }
+            assert_eq!(part.keys.len(), count);
             if name == "M_Eye" {
                 // The cornea closes to a seam, not a smaller visible iris.
-                let deltas = read.read_morph_targets().next().unwrap().0.unwrap();
-                let shut: Vec<_> = read.read_positions().unwrap().zip(deltas)
-                    .map(|(p, d)| Vec3::from(p) + Vec3::from(d)).collect();
-                let indices: Vec<_> = read.read_indices().unwrap().into_u32().map(|i| i as usize).collect();
+                let shut: Vec<_> = part.pos.iter().zip(&part.keys[0].pos)
+                    .map(|(&p, &d)| Vec3::from(p) + Vec3::from(d)).collect();
+                let indices: Vec<_> = part.idx.iter().map(|&i| i as usize).collect();
                 let area: f32 = indices.as_chunks::<3>().0.iter().map(|tri| {
                     let p = shut[tri[0]];
                     (shut[tri[1]] - p).cross(shut[tri[2]] - p).length() * 0.5
@@ -862,7 +853,7 @@ mod tests {
 
     #[test]
     fn delivery_and_warming_hand_shapes_fit_the_forearm() {
-        let [grip, open, release, rest, warm] = camper::hand_shapes(include_bytes!("../../../camper.glb"));
+        let [grip, open, release, rest, warm] = camper::hand_shapes(include_bytes!("../../../models/camper.bin"));
         let gift = Gift::new(0., 1.03, 10.5, 1.78, 0., 0., false);
         for (t, pose) in [(0., grip), (0.5, release), (1., open)] {
             let hand = Gift::log_grip(t);
@@ -943,7 +934,7 @@ mod tests {
     #[test]
     fn the_kneeling_figure_stays_grounded_and_in_frame_when_orbiting_during_the_lift() {
         use crate::{camera_fov, DEFAULT_TARGET};
-        let model = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        let model = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         for aspect in [1.78, 1., 390. / 844.] {
             let proj = Mat4::perspective_rh_gl(camera_fov(aspect), aspect, crate::NEAR_FAR.x, crate::NEAR_FAR.y);
             for (theta, reduced) in [(0., false), (PI, false), (1.2, true)] {
@@ -1034,7 +1025,7 @@ mod tests {
 
     #[test]
     fn split_clears_the_stones_and_beds_into_the_ash_on_either_side() {
-        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         let mut ring = Vec::new();
         for n in scene.nodes.iter().filter(|n| n.name.starts_with("Stone")) {
             let t = match n.name.as_str() {
@@ -1049,7 +1040,7 @@ mod tests {
         }
         let log = scene.nodes.iter().find(|n| n.name == "Log1").unwrap();
         let bark = &scene.meshes[log.mesh.unwrap()][0].pos;
-        let person = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        let person = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         let knees = &person.meshes.iter().flatten().find(|p| p.material == "M_Trousers").unwrap().pos;
         for theta in [0., 1.2, PI, PI + 1.2] {
             for seed in [-1., 0., 1.] {
@@ -1091,7 +1082,7 @@ mod tests {
             smear: Vec3::ZERO,
         }];
         let mut order = vec![0];
-        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         let wood = ["Log1", "Log2"].map(|name| {
             let log = scene.nodes.iter().find(|n| n.name == name).unwrap();
             Timber::fixture(&scene.meshes[log.mesh.unwrap()])

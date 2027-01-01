@@ -33,6 +33,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: projects/baconeggs/_source/rust
+      # A failure here stops the deploy. The scheduled rebuilds only refresh the wind forecast.
+      - name: Test baconeggs
+        if: github.event_name != 'schedule'
+        run: cargo test --locked --manifest-path projects/baconeggs/_source/rust/Cargo.toml
       - name: Install wasm-bindgen-cli (must match the crate's wasm-bindgen)
         run: cargo install wasm-bindgen-cli --version 0.2.100 --locked
       - name: Build baconeggs wasm

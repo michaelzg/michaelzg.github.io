@@ -287,7 +287,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=23';
+import init, { App } from './pkg/hearth.js?v=24';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -295,12 +295,15 @@ const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // always revalidate: the model, the wasm and this page must come from the same version
 const asset = (path) => fetch(new URL(path, import.meta.url), { cache: 'no-cache' });
-const bytes = (path) => asset(path).then(async response => new Uint8Array(await response.arrayBuffer()));
-const [, glb] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=23') }),
-  bytes('./campfire.glb'),
+const model = (name) => asset(`./models/${name}.bin?v=1`).then(async response => {
+  if (!response.ok) throw new Error(`${name}.bin: ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+});
+const [, campfire] = await Promise.all([
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=24') }),
+  model('campfire'),
 ]);
-const app = new App(canvas, glb, reduced);
+const app = new App(canvas, campfire, reduced);
 app.seed(Math.random() * 2 ** 32);
 
 const day = document.getElementById('day');
@@ -478,38 +481,37 @@ const owl = document.getElementById('owl');
 let visitors, camper, breakfast, petModels, pepper;
 function loadVisitors() {
   // A missing sleeve should never prevent the other visitors coming.
-  camper ??= bytes('./camper.glb?v=7')
+  camper ??= model('camper')
     .then(data => app.add_camper(data))
     .catch(error => {
       buttons[0].hidden = firewood.hidden = toast.hidden = true;
       app.camper_unavailable();
       console.warn('No camper for the hike, firewood or toast.', error);
     });
-  breakfast ??= bytes('./toast.glb?v=2')
+  breakfast ??= model('toast')
     .then(data => app.add_toast(data))
     .catch(error => {
       toast.hidden = true;
       app.toast_unavailable();
       console.warn('No toast this morning.', error);
     });
-  petModels ??= bytes('./pets.glb')
+  petModels ??= model('pets')
     .then(data => app.add_pets(data))
     .catch(error => {
       pets.hidden = true;
       app.pets_unavailable();
       console.warn('No paws tonight.', error);
     });
-  pepper ??= bytes('./owl.glb')
+  pepper ??= model('owl')
     .then(data => app.add_owl(data))
     .catch(error => {
       owl.hidden = true;
       app.owl_unavailable();
       console.warn('No owl tonight.', error);
     });
-  visitors ??= asset('./visitors.glb')
-    .then(async response => {
-      if (!response.ok) throw new Error(`visitors.glb: ${response.status}`);
-      app.add_visitors(new Uint8Array(await response.arrayBuffer()));
+  visitors ??= model('visitors')
+    .then(data => {
+      app.add_visitors(data);
       events.classList.add('ready');
     })
     .catch(error => {

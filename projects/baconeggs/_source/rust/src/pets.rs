@@ -480,13 +480,7 @@ impl Pets {
         for (part, name) in parts {
             let p =
                 file.meshes.iter().flatten().find(|p| p.material == name).ok_or_else(|| format!("missing {name}"))?;
-            let uv = p.uv.as_ref().ok_or("missing coat coordinates")?;
-            let mesh = gfx::mesh(
-                gl,
-                &[(0, 3, p.pos.as_flattened()), (1, 3, p.nrm.as_flattened()), (2, 2, uv.as_flattened())],
-                Some(&p.idx),
-            );
-            heads.push(Piece { mesh, part });
+            heads.push(Piece { mesh: p.upload(gl), part });
         }
         let template = coat::Coat::pose(&Animal::new(0., false, false, Role::Solo), Ginger, true);
         let bodies = std::array::from_fn(|_| {
@@ -532,8 +526,7 @@ impl Pets {
     }
 
     pub fn paint<'a>(&'a self, gl: &'a GL) -> gfx::U<'a> {
-        let u = self.paint.bind(gl);
-        u
+        self.paint.bind(gl)
     }
 }
 

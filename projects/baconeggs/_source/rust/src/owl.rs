@@ -500,13 +500,7 @@ impl Pepper {
         for (i, name) in ["OwlHead", "OwlBeak", "OwlBody", "OwlWing", "OwlFoot"].into_iter().enumerate() {
             let p =
                 file.meshes.iter().flatten().find(|p| p.material == name).ok_or_else(|| format!("missing {name}"))?;
-            let uv = p.uv.as_ref().ok_or("missing plumage coordinates")?;
-            let mesh = gfx::mesh(
-                gl,
-                &[(0, 3, p.pos.as_flattened()), (1, 3, p.nrm.as_flattened()), (2, 2, uv.as_flattened())],
-                Some(&p.idx),
-            );
-            parts.push(Piece { mesh, part: i as f32 });
+            parts.push(Piece { mesh: p.upload(gl), part: i as f32 });
         }
         let paint = gfx::program(gl, "owl", &shaders::cel_vs(), &shaders::owl_fs())?;
         Ok(Self { parts, paint })
@@ -546,7 +540,7 @@ mod tests {
     use crate::{camera_fov, DEFAULT_PHI, DEFAULT_RADIUS, DEFAULT_TARGET, NEAR_FAR, SOCKETS};
 
     fn stones() -> Vec<Vec3> {
-        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         scene
             .nodes
             .iter()
@@ -571,7 +565,7 @@ mod tests {
     #[test]
     fn unfolding_keeps_the_feathers_clear_of_the_skillet() {
         let stones = stones();
-        let model = assets::load(include_bytes!("../../../owl.glb")).unwrap();
+        let model = assets::load(include_bytes!("../../../models/owl.bin")).unwrap();
         let wing = model.meshes.iter().flatten().find(|p| p.material == "OwlWing").unwrap();
         let mut worst = 4.;
         let mut location = (0., 0., Vec3::ZERO);
@@ -598,7 +592,7 @@ mod tests {
     #[test]
     fn the_bead_reaches_the_feathers_before_they_dip() {
         let stones = stones();
-        let model = assets::load(include_bytes!("../../../owl.glb")).unwrap();
+        let model = assets::load(include_bytes!("../../../models/owl.bin")).unwrap();
         let wing = model.meshes.iter().flatten().find(|p| p.material == "OwlWing").unwrap();
         for i in 0..72 {
             let theta = i as f32 * TAU / 72.;

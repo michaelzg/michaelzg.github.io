@@ -2,7 +2,7 @@
 is drawn by the renderer's shaders, so there are no textures: UVs carry what those shaders need instead of
 image coordinates.
 
-Run from the projects/baconeggs/ folder. It writes _source/blender/campfire.blend and campfire.glb:
+Run from the projects/baconeggs/ folder. It writes _source/blender/campfire.blend and _source/models/campfire.glb:
 
     blender -b --factory-startup --python _source/blender/campfire.py
 
@@ -19,7 +19,7 @@ from mathutils import Vector, noise
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_BLEND = os.path.join(HERE, "campfire.blend")
-OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "..", "campfire.glb"))
+OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "models", "campfire.glb"))
 TAU = math.tau
 
 PAN_Y = 0.94

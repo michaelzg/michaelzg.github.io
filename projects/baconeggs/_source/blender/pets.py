@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 from campfire import TAU, node  # noqa: E402
 from raccoon import Tufts, ball, blend, both, cast, clumps, normals, skin  # noqa: E402
 
-OUT = os.path.normpath(os.path.join(HERE, "..", "..", "pets.glb"))
+OUT = os.path.normpath(os.path.join(HERE, "..", "models", "pets.glb"))
 
 
 def kitten(p):

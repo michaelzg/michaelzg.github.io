@@ -502,7 +502,7 @@ mod tests {
     use crate::{assets, camera_fov, DEFAULT_RADIUS, DEFAULT_TARGET, SOCKETS};
 
     fn visit(dir: f32) -> Visit {
-        let camp = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let camp = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         let (name, home) = if dir < 0. { ("Stone8", SOCKETS[0]) } else { ("Stone5", SOCKETS[1]) };
         let n = camp.nodes.iter().find(|n| n.name == name).unwrap();
         let shape = camp.meshes[n.mesh.unwrap()][0].pos.iter().copied().map(Vec3::from).collect();
@@ -510,7 +510,7 @@ mod tests {
     }
 
     fn sole() -> Vec<Vec3> {
-        let file = assets::load(include_bytes!("../../../visitors.glb")).unwrap();
+        let file = assets::load(include_bytes!("../../../models/visitors.bin")).unwrap();
         let rubber = file.meshes.iter().flatten().find(|p| p.material == "M_Sole").unwrap();
         rubber.pos.iter().copied().map(Vec3::from).collect()
     }
@@ -605,14 +605,12 @@ mod tests {
     // Bound both free-hand shapes including the nails. Testing the outer
     // corners at full size also covers the smaller hands used in the scene.
     fn fingertips() -> [Vec3; 4] {
-        let file = gltf::Gltf::from_slice(include_bytes!("../../../camper.glb")).unwrap();
+        let model = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
-        for prim in file.meshes().flat_map(|m| m.primitives()) {
-            if !matches!(prim.material().name(), Some("M_Skin" | "M_Nail")) { continue; }
-            let read = prim.reader(|_| file.blob.as_deref());
-            for (delta, ..) in read.read_morph_targets().skip(2) {
-                for (p, d) in read.read_positions().unwrap().zip(delta.unwrap()) {
+        for prim in model.meshes.iter().flatten().filter(|p| matches!(p.material.as_str(), "M_Skin" | "M_Nail")) {
+            for key in &prim.keys[2..] {
+                for (&p, &d) in prim.pos.iter().zip(&key.pos) {
                     let point = Vec3::from(p) + Vec3::from(d);
                     lo = lo.min(point);
                     hi = hi.max(point);
@@ -663,7 +661,7 @@ mod tests {
 
     #[test]
     fn neighboring_stones_clear_the_boot_path() {
-        let camp = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let camp = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         for dir in [-1., 1.] {
             let mut v = visit(dir);
             for n in camp.nodes.iter().filter(|n| n.name.starts_with("Stone") && !matches!(n.name.as_str(), "Stone5" | "Stone8")) {

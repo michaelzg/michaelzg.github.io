@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn both_logs_keep_their_surface_and_each_piece_is_closed() {
-        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         for name in ["Log1", "Log2"] {
             let log = scene.nodes.iter().find(|n| n.name == name).unwrap();
             let source = &scene.meshes[log.mesh.unwrap()];
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn chips_are_rigid_staggered_and_grounded_with_matching_impacts() {
-        let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+        let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
         for name in ["Log1", "Log2"] {
             let log = scene.nodes.iter().find(|n| n.name == name).unwrap();
             let wood = Timber::fixture(&scene.meshes[log.mesh.unwrap()]);

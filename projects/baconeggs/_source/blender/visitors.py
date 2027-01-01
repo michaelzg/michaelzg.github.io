@@ -2,7 +2,7 @@
 left boot is built; the renderer mirrors it. As in campfire.py there are no textures, and UVs carry what the shaders
 need.
 
-Run from the projects/baconeggs/ folder. It writes _source/blender/visitors.blend and visitors.glb:
+Run from the projects/baconeggs/ folder. It writes _source/blender/visitors.blend and _source/models/visitors.glb:
 
     blender -b --factory-startup --python _source/blender/visitors.py
 
@@ -22,7 +22,7 @@ import raccoon  # noqa: E402
 from campfire import TAU, grid_faces, mesh, node, smooth  # noqa: E402
 
 OUT_BLEND = os.path.join(HERE, "visitors.blend")
-OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "..", "visitors.glb"))
+OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "models", "visitors.glb"))
 
 ANKLE = (0.0, 0.60, -0.15)      # the leg turns about this point (HINGE in hiker.rs)
 

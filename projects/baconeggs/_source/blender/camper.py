@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from campfire import TAU, grid_faces, mesh, node, smooth, to_blender  # noqa: E402
 
-OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "..", "camper.glb"))
+OUT_GLB = os.path.normpath(os.path.join(HERE, "..", "models", "camper.glb"))
 WRIST = Vector((1.74, 0.365, -0.14))
 ALONG = Vector((1, 0.48, -0.11)).normalized()
 UP = Vector((0, 0, 1)).cross(ALONG).normalized()

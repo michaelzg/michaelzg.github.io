@@ -1,6 +1,6 @@
 //! Thin WebGL2 helpers: programs with cached uniforms, meshes, textures, render targets.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
@@ -10,51 +10,27 @@ use web_sys::{
 };
 
 pub struct Prog {
+    name: &'static str,
     p: WebGlProgram,
+    shaders: [WebGlShader; 2],
+    checked: Cell<bool>,
     locs: RefCell<HashMap<&'static str, Option<WebGlUniformLocation>>>,
 }
 
-fn shader(gl: &GL, kind: u32, src: &str) -> Result<WebGlShader, String> {
-    let s = gl.create_shader(kind).ok_or_else(|| "create_shader failed".to_string())?;
-    gl.shader_source(&s, src);
-    gl.compile_shader(&s);
-    if gl.get_shader_parameter(&s, GL::COMPILE_STATUS).as_bool().unwrap_or(false) {
-        Ok(s)
-    } else {
-        let log = gl.get_shader_info_log(&s).unwrap_or_default();
-        gl.delete_shader(Some(&s));
-        Err(log)
-    }
-}
-
-pub fn program(gl: &GL, name: &str, vs: &str, fs: &str) -> Result<Prog, String> {
-    let v = shader(gl, GL::VERTEX_SHADER, vs).map_err(|e| format!("{name} (vertex): {e}"))?;
-    let f = match shader(gl, GL::FRAGMENT_SHADER, fs) {
-        Ok(s) => s,
-        Err(e) => {
-            gl.delete_shader(Some(&v));
-            return Err(format!("{name} (fragment): {e}"));
-        }
+/// Start building a program. The browser compiles several at once as long as nobody asks how one of them is
+/// getting on, so start them all and leave the asking to `bind`.
+pub fn program(gl: &GL, name: &'static str, vs: &str, fs: &str) -> Result<Prog, String> {
+    let p = gl.create_program().ok_or("create_program failed")?;
+    let stage = |kind: u32, src: &str| {
+        let s = gl.create_shader(kind).ok_or("create_shader failed")?;
+        gl.shader_source(&s, src);
+        gl.compile_shader(&s);
+        gl.attach_shader(&p, &s);
+        Ok::<_, String>(s)
     };
-    let Some(p) = gl.create_program() else {
-        gl.delete_shader(Some(&v));
-        gl.delete_shader(Some(&f));
-        return Err("create_program failed".to_string());
-    };
-    gl.attach_shader(&p, &v);
-    gl.attach_shader(&p, &f);
+    let shaders = [stage(GL::VERTEX_SHADER, vs)?, stage(GL::FRAGMENT_SHADER, fs)?];
     gl.link_program(&p);
-    let ok = gl.get_program_parameter(&p, GL::LINK_STATUS).as_bool().unwrap_or(false);
-    gl.detach_shader(&p, &v);
-    gl.detach_shader(&p, &f);
-    gl.delete_shader(Some(&v));
-    gl.delete_shader(Some(&f));
-    if !ok {
-        let log = gl.get_program_info_log(&p).unwrap_or_default();
-        gl.delete_program(Some(&p));
-        return Err(format!("{name} (link): {log}"));
-    }
-    Ok(Prog { p, locs: RefCell::new(HashMap::new()) })
+    Ok(Prog { name, p, shaders, checked: Cell::new(false), locs: RefCell::default() })
 }
 
 pub struct U<'a> {
@@ -64,51 +40,59 @@ pub struct U<'a> {
 
 impl Prog {
     pub fn bind<'a>(&'a self, gl: &'a GL) -> U<'a> {
+        if !self.checked.replace(true) {
+            self.check(gl);
+        }
         gl.use_program(Some(&self.p));
         U { gl, p: self }
     }
+
+    /// Wait for the program, then let go of its shaders. A failure is reported and only its own draws go missing.
+    fn check(&self, gl: &GL) {
+        if !gl.get_program_parameter(&self.p, GL::LINK_STATUS).as_bool().unwrap_or(false) && !gl.is_context_lost() {
+            let [vertex, fragment] = self.shaders.each_ref().map(|s| gl.get_shader_info_log(s).unwrap_or_default());
+            let link = gl.get_program_info_log(&self.p).unwrap_or_default();
+            web_sys::console::error_1(&format!("{} shader: {link}\n{vertex}\n{fragment}", self.name).into());
+        }
+        for s in &self.shaders {
+            gl.detach_shader(&self.p, s);
+            gl.delete_shader(Some(s));
+        }
+    }
 }
 
-impl<'a> U<'a> {
-    fn loc(&self, n: &'static str) -> Option<WebGlUniformLocation> {
-        self.p
-            .locs
-            .borrow_mut()
-            .entry(n)
-            .or_insert_with(|| self.gl.get_uniform_location(&self.p.p, n))
-            .clone()
+impl U<'_> {
+    /// Set a uniform, unless the compiler found no use for it and dropped it.
+    fn at(&self, n: &'static str, set: impl FnOnce(&WebGlUniformLocation)) -> &Self {
+        let mut locs = self.p.locs.borrow_mut();
+        if let Some(loc) = locs.entry(n).or_insert_with(|| self.gl.get_uniform_location(&self.p.p, n)) {
+            set(loc);
+        }
+        self
     }
     pub fn f(&self, n: &'static str, v: f32) -> &Self {
-        self.gl.uniform1f(self.loc(n).as_ref(), v);
-        self
+        self.at(n, |l| self.gl.uniform1f(Some(l), v))
     }
     pub fn i(&self, n: &'static str, v: i32) -> &Self {
-        self.gl.uniform1i(self.loc(n).as_ref(), v);
-        self
+        self.at(n, |l| self.gl.uniform1i(Some(l), v))
     }
     pub fn v2(&self, n: &'static str, v: Vec2) -> &Self {
-        self.gl.uniform2f(self.loc(n).as_ref(), v.x, v.y);
-        self
+        self.at(n, |l| self.gl.uniform2f(Some(l), v.x, v.y))
     }
     pub fn v3(&self, n: &'static str, v: Vec3) -> &Self {
-        self.gl.uniform3f(self.loc(n).as_ref(), v.x, v.y, v.z);
-        self
+        self.at(n, |l| self.gl.uniform3f(Some(l), v.x, v.y, v.z))
     }
     pub fn v4(&self, n: &'static str, v: Vec4) -> &Self {
-        self.gl.uniform4f(self.loc(n).as_ref(), v.x, v.y, v.z, v.w);
-        self
+        self.at(n, |l| self.gl.uniform4f(Some(l), v.x, v.y, v.z, v.w))
     }
     pub fn matrices(&self, n: &'static str, values: &[f32]) -> &Self {
-        self.gl.uniform_matrix4fv_with_f32_array(self.loc(n).as_ref(), false, values);
-        self
+        self.at(n, |l| self.gl.uniform_matrix4fv_with_f32_array(Some(l), false, values))
     }
     pub fn m4(&self, n: &'static str, m: &Mat4) -> &Self {
-        self.gl.uniform_matrix4fv_with_f32_array(self.loc(n).as_ref(), false, &m.to_cols_array());
-        self
+        self.matrices(n, &m.to_cols_array())
     }
     pub fn m3(&self, n: &'static str, m: &Mat3) -> &Self {
-        self.gl.uniform_matrix3fv_with_f32_array(self.loc(n).as_ref(), false, &m.to_cols_array());
-        self
+        self.at(n, |l| self.gl.uniform_matrix3fv_with_f32_array(Some(l), false, &m.to_cols_array()))
     }
 }
 

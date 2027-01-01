@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn hind_paws_stay_under_the_haunches_and_grounded_except_during_the_yelp() {
-        let model = crate::assets::load(include_bytes!("../../../visitors.glb")).unwrap();
+        let model = crate::assets::load(include_bytes!("../../../models/visitors.bin")).unwrap();
         let feet = model.nodes.iter().find(|n| n.name == "RacBodyFeet").unwrap();
         let pads = &model.meshes[feet.mesh.unwrap()][0].pos;
         for tap in [None, Some(1.25), Some(5.98)] {

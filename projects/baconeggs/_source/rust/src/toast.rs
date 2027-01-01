@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn utensils_rest_on_the_tray_until_the_hand_takes_their_weight() {
-        let kit = assets::load(include_bytes!("../../../toast.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/toast.bin")).unwrap();
         let mut v = Toast::new(2.4, 1.03, 10.5, 0.48, 0., 0., false);
         let tray = v.tray();
         let local = tray.inverse();
@@ -644,7 +644,7 @@ mod tests {
 
     #[test]
     fn orbit_keeps_the_kneeling_camper_in_frame_on_both_sides() {
-        let kit = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         for (theta, aspect, reduced) in [(0., 1.6, false), (TAU * 0.45, 0.46, true)] {
             let mut v = Toast::new(theta, 1.03, 10.5, aspect, 0., 0., reduced);
             for t in [2.2, 16.8, 26.1, 29., 33.4, 37.8] {
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn each_face_heats_once_and_the_fork_waits_until_the_board_takes_the_weight() {
-        let kit = assets::load(include_bytes!("../../../toast.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/toast.bin")).unwrap();
         let part = |name| kit.meshes.iter().flatten().find(|p| p.material == name).unwrap();
         for name in PARTS {
             assert!(part(name).uv.is_some());
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn the_whole_crust_rests_on_the_flat_board() {
-        let kit = assets::load(include_bytes!("../../../toast.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/toast.bin")).unwrap();
         let part = |name| kit.meshes.iter().flatten().find(|p| p.material == name).unwrap();
         let board = part("M_Board");
         // Test against the exported top faces. A bounding box would also
@@ -784,11 +784,11 @@ mod tests {
 
     #[test]
     fn all_five_hand_poses_fit_the_forearm_and_face() {
-        let kit = assets::load(include_bytes!("../../../camper.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/camper.bin")).unwrap();
         let face = kit.meshes.iter().flatten().find(|p| p.material == "M_Face").unwrap();
         let height = face.pos.iter().map(|p| p[1]).fold(f32::MIN, f32::max)
             - face.pos.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-        let [fork, support, lift, knife, touch] = camper::hand_shapes(include_bytes!("../../../toast.glb"));
+        let [fork, support, lift, knife, touch] = camper::hand_shapes(include_bytes!("../../../models/toast.bin"));
         let mut v = Toast::new(0., 1.03, 10.5, 1.6, 0., 0., false);
         for (t, side, pose) in [(8., 1, fork), (28., 0, support), (28., 1, knife), (LIFT, 1, touch), (35., 1, lift)] {
             v.t = t;
@@ -801,7 +801,7 @@ mod tests {
 
     #[test]
     fn fingers_wrap_the_handle_and_clear_the_board_through_pickup() {
-        let [grip, support, lift, guide, touch] = camper::hand_shapes(include_bytes!("../../../toast.glb"));
+        let [grip, support, lift, guide, touch] = camper::hand_shapes(include_bytes!("../../../models/toast.bin"));
         let mut v = Toast::new(0., 1.03, 10.5, 1.6, 0., 0., false);
         for (t, name, x) in [(8., "M_Fork", 2.02), (15.65, "M_Fork", 2.02), (28., "M_Knife", 1.16)] {
             v.t = t;
@@ -832,7 +832,7 @@ mod tests {
 
     #[test]
     fn bread_clears_pan_and_handle_on_both_sides_of_the_ring() {
-        let kit = assets::load(include_bytes!("../../../toast.glb")).unwrap();
+        let kit = assets::load(include_bytes!("../../../models/toast.bin")).unwrap();
         let bread = &kit
             .meshes
             .iter()

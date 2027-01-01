@@ -79,7 +79,7 @@ fn returning_bacon_misses_the_current_toss_but_joins_the_next() {
 
 #[test]
 fn opening_view_fits_the_stone_ring() {
-    let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+    let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
     let eye =
         DEFAULT_TARGET + DEFAULT_RADIUS * Vec3::new(0.0, DEFAULT_PHI.cos(), DEFAULT_PHI.sin());
     let view = Mat4::look_at_rh(eye, DEFAULT_TARGET, Vec3::Y);
@@ -370,7 +370,7 @@ fn firefly_takes_eighteen_seconds_with_one_puff_and_two_quiet_sound_cues() {
 
 #[test]
 fn the_firefly_chooses_a_foreground_stone_clear_of_the_handle_after_orbiting() {
-    let scene = assets::load(include_bytes!("../../../campfire.glb")).unwrap();
+    let scene = assets::load(include_bytes!("../../../models/campfire.bin")).unwrap();
     let stones: Vec<_> = scene
         .nodes
         .iter()
