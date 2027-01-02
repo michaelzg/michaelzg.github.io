@@ -169,7 +169,7 @@ impl Guest {
     pub fn side(&self) -> f32 {
         match self {
             Guest::Hiker(v) => v.dir,
-            Guest::Thief(_) => -1.0,
+            Guest::Thief(v) => v.side(),
             Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) | Guest::Pets(_) | Guest::Owl(_) | Guest::Fish(_) => 1.0,
         }
     }
@@ -194,7 +194,7 @@ impl Guest {
             Guest::Firewood(_) | Guest::Pets(_) | Guest::Fish(_) => Vec3::ZERO,
             Guest::Toast(v) => v.right(),
             Guest::Owl(v) => v.perch,
-            Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
+            Guest::Thief(v) => Vec3::X * 3.0 * v.side(),
         }
     }
 

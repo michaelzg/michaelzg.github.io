@@ -166,7 +166,7 @@
       </g>
     </svg>
   </button>
-  <button type="button" aria-label="Tempt the bacon thief">
+  <button type="button" aria-label="Tempt the bacon thieves">
     <svg viewBox="0 0 44 44" aria-hidden="true">
       <path fill="currentColor" d="M6 17C2 6 8 2 16 10Q22 8 28 10C36 2 42 6 38 17L42 28Q32 36 22 38Q12 36 2 28Z"/>
       <path fill="#17122a" d="M9 15Q6 5 14 11ZM35 15Q38 5 30 11ZM5 27C7 16 14 13 22 20C30 13 37 16 39 27Q34 32 29 32Q22 28 15 32Q10 32 5 27ZM18.5 33Q22 31 25.5 33Q22 39 18.5 33Z"/>
@@ -299,7 +299,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=26';
+import init, { App } from './pkg/hearth.js?v=27';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -312,7 +312,7 @@ const model = (name) => asset(`./models/${name}.bin?v=1`).then(async response =>
   return new Uint8Array(await response.arrayBuffer());
 });
 const [, campfire] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=26') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=27') }),
   model('campfire'),
 ]);
 const app = new App(canvas, campfire, reduced);

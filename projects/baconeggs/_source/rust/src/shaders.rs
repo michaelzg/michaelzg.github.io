@@ -317,6 +317,8 @@ float bitten(vec3 w){
   }
   return near;
 }
+uniform vec2 uGnaw;                            // for a rasher eaten from both ends, how far out from the middle it still goes; and how far out of the light
+float gnawn(vec3 l){ return uGnaw.x <= 0. ? 1. : uGnaw.x - abs(l.x) - 0.022*abs(sin(l.z*38. + sign(l.x))) - 0.012*sin(l.z*21.); }
 "#;
 
 pub fn bacon_fs() -> String {
@@ -330,7 +332,7 @@ float streak(float v, float x, float mid, float wide, float s){
   return wide*(0.55 + 0.75*snoise(vec3(x*2.6, s*3.1, 0.5))) - abs(v - mid);
 }
 void main(){
-  float gnawed = bitten(vW); if (gnawed < 0.) discard;
+  float gnawed = min(bitten(vW), gnawn(vL)); if (gnawed < 0.) discard;
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW);
   float s = uSeed, W = 2.0*uHalf.y;
@@ -393,6 +395,11 @@ void main(){
   col = mix(col, rgb(0xff8a34)*uFire, rim*0.55);
   o = vec4(col, 1.0); oG = vec4(0.0);
   o.rgb = mix(o.rgb, rgb(0x3d0f18), 1. - cut(0.011, gnawed));
+  // carried out of the light, it goes the same way as whoever has it
+  if (uGnaw.y > 0.) {
+    if (fract(52.982*fract(dot(floor(gl_FragCoord.xy), vec2(0.06711, 0.00584)))) < uDay*smoothstep(0.32, 1., uGnaw.y)) discard;
+    o.rgb = mix(o.rgb, uHorizon, uGnaw.y*(1. - 0.86*uDay));
+  }
 }"#
     )
 }
@@ -834,7 +841,7 @@ uniform vec4 uSocket;                          // the gap a stone left: x, z, ra
 uniform float uBootScale;
 uniform vec4 uPrint[6];                        // bootprints: x, z, heading, how fresh (minus for a right foot)
 uniform int uPrints; uniform vec4 uSole0; uniform vec4 uSole1; uniform vec2 uLift;
-uniform int uPetCount; uniform vec4 uPet[4];
+uniform int uPetCount; uniform vec4 uPet[5];
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 // how far past the log this is on the side away from the fire, inside the fan of its shadow
 float behind(vec2 p, vec4 g, float r, vec2 f){
@@ -1229,6 +1236,7 @@ uniform float uPart; uniform sampler2D uPaint;
 uniform vec4 uEye;                             // how far open its left and right eyes are, and where they look
 uniform vec4 uMien;                            // eyes wide, cross (minus: pleading), mouth open
 uniform float uDim;                            // one fade for the entire raccoon, including its eyes
+uniform vec3 uCoat;                            // what sets its fur apart from the rest of the family's
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 float seg(vec2 p, vec2 a, vec2 b){ vec2 pa = p - a, ba = b - a; return length(pa - ba*clamp(dot(pa, ba)/dot(ba, ba), 0.0, 1.0)); }
 void main(){
@@ -1320,6 +1328,7 @@ void main(){
   } else {
     base = rgb(0xf3eadb); hair_ = 0.0;
   }
+  base *= mix(vec3(1.0), uCoat, hair_);
   // single hairs, drawn here and there with the lie of it
   base = mix(base, base*0.66, cut(0.21, hr)*hair_*0.75);
   base = mix(base, base*1.16, cut(0.23, -hr)*hair_*0.7);
@@ -1437,9 +1446,9 @@ pub fn hull_vs() -> String {
         r#"
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
 uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
-out vec3 vW;
+out vec3 vW; out vec3 vL;
 void main(){
-  vec3 p = aPos, n = aNrm; deform(p, n);
+  vec3 p = aPos, n = aNrm; deform(p, n); vL = aPos;
   vec4 wp = uModel * vec4(p, 1.0);
   if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*n), normalize(uSmear)));
   vW = wp.xyz;
@@ -1457,12 +1466,12 @@ pub fn hull_fs() -> String {
     format!(
         "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{CUTAWAY}{BITE}{}",
         r#"
-in vec3 vW;
+in vec3 vW; in vec3 vL;
 uniform vec3 uCol; uniform float uDusk;
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   cutaway();
-  if (bitten(vW) < 0.) discard;
+  if (min(bitten(vW), gnawn(vL)) < 0.) discard;
   o = visitorColor(uCol, uDusk);
   oG = vec4(0.);
 }"#
@@ -1918,6 +1927,10 @@ pub fn pets_fs() -> String {
 
 pub fn owl_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("owl.glsl"))
+}
+
+pub fn swag_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("swag.glsl"))
 }
 
 pub fn fish_fs() -> String {

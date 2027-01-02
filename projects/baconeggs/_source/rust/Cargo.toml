@@ -29,3 +29,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# The raccoons' tests play through every version of their visit, which is ten times quicker with a little optimizing.
+[profile.test]
+opt-level = 1

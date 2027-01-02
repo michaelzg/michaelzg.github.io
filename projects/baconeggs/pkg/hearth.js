@@ -200,6 +200,17 @@ export class App {
         wasm.app_debug_mood(this.__wbg_ptr, k);
     }
     /**
+     * Testing aid: the raccoons with a particular plan (0 tug, 1 decoy, 2 fishing, 3 trade) and ending (0 they win, 1 they lose, 2 he relents).
+     * @param {number} plan
+     * @param {number} fate
+     * @param {number} luck
+     * @returns {number}
+     */
+    debug_raid(plan, fate, luck) {
+        const ret = wasm.app_debug_raid(this.__wbg_ptr, plan, fate, luck);
+        return ret;
+    }
+    /**
      * Testing aid: put the camera at an exact orbit position.
      * @param {number} theta
      * @param {number} phi

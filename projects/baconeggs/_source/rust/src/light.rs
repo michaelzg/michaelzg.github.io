@@ -70,6 +70,11 @@ pub fn walk_matrix(mid: Vec3) -> Mat4 {
     matrix(mid, 4.0)
 }
 
+/// And for a whole family, however far apart they stand.
+pub fn crowd_matrix(mid: Vec3, apart: f32) -> Mat4 {
+    matrix(mid, (apart + 2.2).max(4.0))
+}
+
 pub struct Light {
     depth: Prog,
     pub paint: WebGlTexture,

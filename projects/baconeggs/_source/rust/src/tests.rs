@@ -149,72 +149,6 @@ fn toss_framing_leaves_roomy_views_and_both_endpoints_alone() {
 }
 
 #[test]
-fn the_thief_enters_once_and_stays_gone_after_the_retreat() {
-    let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
-    let mut last = raid.figure();
-    assert_eq!(last.dim, 1.0);
-    for frame in 1..=412 {
-        raid.t = frame as f32 / 20.0;
-        let pose = raid.figure();
-        let movement = pose.body.w_axis.distance(last.body.w_axis);
-        assert!(movement < 0.5, "jump at {}s", raid.t);
-        match raid.t {
-            t if t < 1.5 => assert!(pose.dim <= last.dim),
-            t if t < 15.0 => assert_eq!(pose.dim, 0.0),
-            t if t < 17.0 => assert!(pose.dim >= last.dim),
-            _ => {
-                assert_eq!(pose.dim, 1.0);
-                assert!(pose.body.w_axis.x < -8.0);
-            }
-        }
-        last = pose;
-    }
-}
-
-#[test]
-fn an_early_tap_sends_the_thief_straight_back_from_its_current_position() {
-    for tap in [0.85, 1.25, 3.5, 4.0, 5.1] {
-        let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
-        raid.t = tap;
-        let start = raid.figure();
-        let framing = raid.wide();
-        let flames = raid.hush();
-        assert!(raid.startle());
-        assert!(raid.figure().head.abs_diff_eq(start.head, 1e-5));
-        assert_eq!(raid.wide(), framing);
-        assert_eq!(raid.hush(), flames);
-        let mut last = start;
-        for _ in 0..120 {
-            raid.step(0.05);
-            let pose = raid.figure();
-            assert!(pose.body.w_axis.x < start.body.w_axis.x + 0.4);
-            assert!(pose.dim >= last.dim);
-            assert!(pose.head.w_axis.distance(last.head.w_axis) < 0.65);
-            last = pose;
-        }
-        assert_eq!(last.dim, 1.0);
-    }
-}
-
-#[test]
-fn startling_the_thief_preserves_the_pose_and_cancels_the_grab() {
-    let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
-    raid.t = 6.0;
-    let before = raid.figure();
-    assert!(raid.startle());
-    assert!(!raid.startle());
-    let after = raid.figure();
-    assert!(after.head.abs_diff_eq(before.head, 1e-5));
-    assert!(after.body.abs_diff_eq(before.body, 1e-5));
-    for _ in 0..120 {
-        raid.step(0.05);
-        assert!(raid.rasher().is_none());
-        assert!(raid.hand(Vec3::ZERO).is_none());
-    }
-    assert!(raid.over());
-}
-
-#[test]
 fn toss_sounds_fire_once_even_when_a_frame_ends_on_the_beat() {
     let duration = 1.35;
     let launch = WINDUP * duration;
@@ -226,24 +160,6 @@ fn toss_sounds_fire_once_even_when_a_frame_ends_on_the_beat() {
         sound::pan(0.0, duration, duration),
         sound::LAUNCH | sound::CLUNK
     );
-}
-
-#[test]
-fn the_scorch_makes_one_sound_across_many_frames_of_sparks() {
-    for dt in [0.05, 1.0 / 60.0] {
-        let mut raid = Raid::new(0, &Mat4::IDENTITY, 0.6, 0);
-        let (mut sparks, mut ignitions) = (0, 0);
-        while !raid.over() {
-            for cue in raid.step(dt) {
-                if let Cue::Scorch { ignited, .. } = cue {
-                    sparks += 1;
-                    ignitions += u32::from(ignited);
-                }
-            }
-        }
-        assert!(sparks > 1);
-        assert_eq!(ignitions, 1);
-    }
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! pan, where the bacon went) is worked out from the time since the last one landed. What ends up on the ground is
 //! left there, and `ants.rs` takes it from there.
 
-mod body;
+pub(crate) mod body;
 
 use glam::{vec3, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use web_sys::WebGl2RenderingContext as GL;

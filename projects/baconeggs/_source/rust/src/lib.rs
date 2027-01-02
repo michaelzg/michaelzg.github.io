@@ -135,6 +135,7 @@ struct Raccoon {
     head: Vec<Piece>,
     ears: [Vec<Piece>; 2],
     body: Vec<Piece>,
+    feet: [Vec<Piece>; 2],
     arm: Vec<Piece>,
     hands: [Vec<Piece>; 2],
     tail: Vec<Piece>,
@@ -339,6 +340,27 @@ fn frame_radius(angles: Vec2, aspect: f32, target: Vec3, points: impl IntoIterat
         let horizontal = p.dot(right).abs() / (aspect * 0.86);
         p.dot(eye) + vertical.max(horizontal) / tan
     }).fold(0., f32::max)
+}
+
+/// Where to point, as far off as `target` is now, and how far back to stand to get all of these in and in the middle.
+fn frame_fit(angles: Vec2, aspect: f32, target: Vec3, points: impl IntoIterator<Item = Vec3>) -> (Vec3, f32) {
+    let (s, c) = angles.x.sin_cos();
+    let (tilt, height) = angles.y.sin_cos();
+    let eye = Vec3::new(s * tilt, height, c * tilt);
+    let right = Vec3::new(c, 0., -s);
+    let up = eye.cross(right);
+    let tan = (camera_fov(aspect) * 0.5).tan();
+    let (side, above, below) = (aspect * 0.86 * tan, 0.86 * tan, 0.76 * tan);
+    // the most that each edge of the frame asks for, with the camera pointed at the origin
+    let [r, l, a, b] = points.into_iter().fold([f32::MIN; 4], |m, p| {
+        let (e, x, y) = (p.dot(eye), p.dot(right), p.dot(up));
+        [m[0].max(e + x / side), m[1].max(e - x / side), m[2].max(e + y / above), m[3].max(e - y / below)]
+    });
+    // pointing further over asks less of one edge and more of the one across from it, until they're even
+    let (x, y) = ((r - l) * 0.5 * side, (a - b) / (1. / above + 1. / below));
+    let back = ((r + l) * 0.5).max(a - y / above);
+    let d = target.dot(eye);
+    (right * x + up * y + eye * d, back - d)
 }
 
 // Wide visitor shots move the eye back well past the manual zoom limit.
@@ -670,6 +692,9 @@ pub struct App {
     pets: Option<pets::Pets>,
     owl: Option<owl::Pepper>,
     shoal: fish::Shoal,
+    /// What the raccoons bring, and what they and he remember of it.
+    swag: thief::swag::Swag,
+    memory: thief::Memory,
     colony: ants::Colony,
     ants: ants::Ink,
     beds: [firewood::Bed; 2],
@@ -1073,6 +1098,8 @@ impl App {
             pets: None,
             owl: None,
             shoal: fish::Shoal::new(),
+            swag: Default::default(),
+            memory: Default::default(),
             colony: ants::Colony::new(),
             beds,
             timber,
@@ -1220,12 +1247,22 @@ impl App {
             Piece { mesh: pr.upload(gl), part }
         };
         let of = |start: &str, mirror: bool| -> Vec<Piece> {
-            asset.nodes.iter().filter(|n| n.name.starts_with(start)).filter_map(|n| n.mesh).flat_map(|m| asset.meshes[m].iter().map(|p| piece(p, mirror)).collect::<Vec<_>>()).collect()
+            asset.nodes.iter().filter(|n| n.name.starts_with(start) && n.name != "RacBodyFeet").filter_map(|n| n.mesh).flat_map(|m| asset.meshes[m].iter().map(|p| piece(p, mirror)).collect::<Vec<_>>()).collect()
+        };
+        // its hind feet are one mesh, and go one at a time
+        let foot = |side: f32| -> Vec<Piece> {
+            let both = asset.nodes.iter().filter(|n| n.name == "RacBodyFeet").filter_map(|n| n.mesh).flat_map(|m| &asset.meshes[m]);
+            both.map(|pr| {
+                let mut pr = pr.clone();
+                pr.idx = pr.idx.as_chunks::<3>().0.iter().filter(|t| t.iter().map(|&i| pr.pos[i as usize][0]).sum::<f32>() * side > 0.0).flatten().copied().collect();
+                piece(&pr, false)
+            }).collect()
         };
         let raccoon = Raccoon {
             head: of("RacHead", false),
             ears: [of("RacEar", false), of("RacEar", true)],
             body: of("RacBody", false),
+            feet: [foot(1.0), foot(-1.0)],
             arm: of("RacArm", false),
             hands: [of("RacHand", true), of("RacHand", false)],
             tail: of("RacTail", false),
@@ -1341,6 +1378,15 @@ impl App {
     /// Testing aid: send the hiker past now, to the right (1) or the left (-1), or the raccoon (0).
     pub fn debug_visit(&mut self, dir: f32) {
         if dir == 0.0 { self.start_raid() } else { self.start_hike(dir.signum()) };
+    }
+
+    /// Testing aid: the raccoons with a particular plan (0 tug, 1 decoy, 2 fishing, 3 trade) and ending (0 they win, 1 they lose, 2 he relents).
+    pub fn debug_raid(&mut self, plan: usize, fate: usize, luck: u32) -> f32 {
+        self.start_raid();
+        let Some(Guest::Thief(v)) = &mut self.visit else { return 0.0 };
+        v.rigged(plan, fate, luck);
+        if let Err(e) = self.swag.unpack(&self.gl, v.packed()) { web_sys::console::error_1(&e.into()); }
+        v.length()
     }
 
     /// Testing aid: one particular fish, by its place in `SPECIES`, right now.
@@ -1779,7 +1825,7 @@ impl App {
         true
     }
 
-    /// The raccoon comes for the nearest rasher. With none in the pan it stays at home.
+    /// The raccoons come for the nearest rasher. With none in the pan they stay at home.
     fn start_raid(&mut self) -> bool {
         let Some(f) = self.food.iter().find(|f| !f.is_egg && f.state == FState::Pan) else { return false };
         if self.visitors.is_none() || self.visit.is_some() {
@@ -1788,7 +1834,16 @@ impl App {
         let (pan, n) = (&self.nodes[self.i_pan], &self.nodes[f.node]);
         let rest = Mat4::from_scale_rotation_translation(pan.bs, pan.br, pan.bt) * Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt);
         let half = n.mesh.map_or(0.5, |m| self.meshes[m][0].half.x);
-        self.begin(Guest::Thief(Raid::new(f.node, &rest, half, self.visits[1])));
+        let raid = Raid::new(f.node, &rest, half, &mut self.rng, &mut self.memory);
+        self.welcome(raid)
+    }
+
+    fn welcome(&mut self, raid: Raid) -> bool {
+        if let Err(e) = self.swag.unpack(&self.gl, raid.packed()) {
+            web_sys::console::error_1(&e.into());
+            return false;
+        }
+        self.begin(Guest::Thief(raid));
         true
     }
 
@@ -1903,6 +1958,9 @@ impl App {
         };
         if let Guest::Fish(v) = &mut v {
             v.mouth = self.mouth_world();
+        }
+        if let Guest::Thief(v) = &mut v {
+            v.listen(self.mouth_world());
         }
         for cue in v.step(dt) {
             match cue {
@@ -2024,11 +2082,14 @@ impl App {
             }
             Guest::Thief(v) => {
                 // the rasher is theirs from when a hand closes on it until it's back in the pan
-                let held = v.rasher().is_some();
+                let held = !v.home();
                 if let Some(f) = self.food.iter_mut().find(|f| f.node == v.node) {
                     if held && f.state == FState::Pan {
                         f.state = FState::Taken;
                         self.pending_sounds |= sound::TUG;
+                    } else if v.eaten() && f.state == FState::Taken {
+                        f.state = FState::Eaten;
+                        self.last_eat = t;
                     } else if !held && f.state == FState::Taken {
                         f.state = FState::Pan;
                         f.land_t = t;
@@ -2055,6 +2116,9 @@ impl App {
                     f.state = FState::Eaten;
                 }
                 self.last_eat = t - 2.0;
+            }
+            if let Guest::Thief(v) = &v {
+                v.leave(&mut self.memory);
             }
             self.next_visit = t + self.rng.range(18.0, 60.0);
             self.next_expr = t + if matches!(v, Guest::Firewood(_) | Guest::Toast(_)) { 2.35 } else { 0.4 };

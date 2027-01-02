@@ -176,7 +176,7 @@ impl Skin {
     }
 
     /// A grid of points, closed round `cols` when `wrap` is set. Turned so its faces look outward.
-    fn sheet(&mut self, rows: usize, cols: usize, wrap: bool, point: impl Fn(usize, usize) -> (Vec3, Vec2)) {
+    pub fn sheet(&mut self, rows: usize, cols: usize, wrap: bool, point: impl Fn(usize, usize) -> (Vec3, Vec2)) {
         let (base, first) = ((self.pos.len() / 3) as u32, self.idx.len());
         for j in 0..=rows {
             for i in 0..=cols {
@@ -209,7 +209,7 @@ impl Skin {
     }
 
     /// Two faces that meet along their free edges. `mid` gives the middle of the blade; `side` is its normal.
-    fn blade(&mut self, n: usize, m: usize, side: Vec3, thick: f32, mid: impl Fn(f32, f32) -> Vec3) {
+    pub fn blade(&mut self, n: usize, m: usize, side: Vec3, thick: f32, mid: impl Fn(f32, f32) -> Vec3) {
         // the far half of the columns runs back along the other face
         self.sheet(m, 2 * n, true, |k, i| {
             let v = (PI * 0.5 * k as f32 / m as f32).sin();
@@ -220,7 +220,7 @@ impl Skin {
         });
     }
 
-    fn ball(&mut self, c: Vec3, r: Vec3, sides: usize, uv: impl Fn(Vec3) -> Vec2) {
+    pub fn ball(&mut self, c: Vec3, r: Vec3, sides: usize, uv: impl Fn(Vec3) -> Vec2) {
         self.sheet(sides / 2, sides, true, |j, i| {
             let (s, y) = (PI * 2. * j as f32 / sides as f32).sin_cos();
             let (a, b) = (TAU * i as f32 / sides as f32).sin_cos();
@@ -229,7 +229,7 @@ impl Skin {
         });
     }
 
-    fn tube(&mut self, rows: usize, sides: usize, path: impl Fn(f32) -> Vec3, radius: impl Fn(f32) -> f32) {
+    pub fn tube(&mut self, rows: usize, sides: usize, path: impl Fn(f32) -> Vec3, radius: impl Fn(f32) -> f32) {
         self.sheet(rows, sides, true, |j, i| {
             let t = j as f32 / rows as f32;
             let way = (path((t + 0.02).min(1.)) - path((t - 0.02).max(0.))).normalize_or(Vec3::X);
@@ -240,7 +240,7 @@ impl Skin {
     }
 
     /// Smooth normals. Points in the same place share one, so there are no seams.
-    fn finish(mut self) -> Skin {
+    pub fn finish(mut self) -> Skin {
         let key = |p: Vec3| (p * 20_000.).round().as_ivec3();
         let mut sums: HashMap<glam::IVec3, Vec3> = HashMap::new();
         for t in self.idx.chunks_exact(3) {
