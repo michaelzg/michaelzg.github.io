@@ -87,9 +87,9 @@
   /* Keep the live region available without reserving space for an empty message. */
   #notice:empty { position: absolute; }
   #controls:has(#forecast:not([hidden])) #notice { visibility: hidden; }
-  /* Center the seven visitors in two rows, four above three. Leave room
+  /* Center the eight visitors in two rows of four. Leave room
      for two settings per row and keep each touch target at least 44px. */
-  @media (max-width: 532px) {
+  @media (max-width: 580px) {
     #controls {
       --tap: clamp(44px, (100vw - 44px) / 6, 48px);
       display: grid; justify-items: center; border-radius: 24px;
@@ -119,6 +119,7 @@
   @keyframes blink { 0%, 90%, 93.5%, 96%, 100% { transform: none; } 91.5%, 94.7% { transform: scaleY(.06); } }
   .pupils { transition: transform .3s ease; }
   .print { transform-box: fill-box; transform-origin: 50% 100%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
+  .flop { transform-box: fill-box; transform-origin: 50% 50%; transition: transform .22s cubic-bezier(.3, 1.6, .5, 1); }
   .pat, .kindling { transition: color .55s ease, filter .55s ease; }
   button:is(:hover, :focus-visible, [data-state="here"]) .pat { color: #fff4a4; filter: drop-shadow(0 0 3px #ff982e); }
   button:is(:hover, :focus-visible, [data-state="here"]) .kindling {
@@ -131,11 +132,12 @@
   @media (hover: hover) {
     button:hover .pupils { transform: translate(-1.7px, -.9px); }
     button:hover .print { transform: rotate(-9deg) translateY(-1px); }
+    button:hover .flop { transform: rotate(14deg) translateY(-1px); }
     button:hover .lantern { color: #e6ff9c; }
   }
   @media (prefers-reduced-motion: reduce) {
     #hint.show, .eye, #events [data-state="coming"] { animation: none; }
-    button, .pupils, .print, .lantern, .pat, .kindling { transition: none; }
+    button, .pupils, .print, .flop, .lantern, .pat, .kindling { transition: none; }
   }
 </style>
 </head>
@@ -231,6 +233,16 @@
       </g>
     </svg>
   </button>
+  <button type="button" id="fish" aria-label="The Catch of the Day" title="The Catch of the Day">
+    <svg viewBox="0 0 44 44" fill="currentColor" aria-hidden="true">
+      <g class="flop" transform="rotate(-16 22 22)">
+        <path d="M2 23c4-9 11-13 18-13 6 0 10 3 13.5 7.5C36 14 39 11.5 42.5 11c-1.5 4-2 7.5-2 11.5s1 8 2.5 11.5c-4-.5-7-3-9.5-6C30 32.5 26 35.5 20 35.5 13 35.5 6 31 2 23Z"/>
+        <path d="M15 11c2-4 6-6 11-6-1 3-.5 5 1 8ZM17 34.5c1 3 4 5 8 5.5-.5-2.5 0-4.5 1.5-6.5Z"/>
+        <path d="M17.5 15q5 8 0 16m5-11.5q2 3 0 6m5-6q2 3 0 6M3 25.5l4.5-1.200" fill="none" stroke="#17122a" stroke-width="1.7" stroke-linecap="round"/>
+        <g class="eye"><circle cx="11.5" cy="19.5" r="3.9" fill="#17122a"/><circle cx="10.4" cy="18.3" r="1.4"/></g>
+      </g>
+    </svg>
+  </button>
 </div>
 
 <div id="weather">
@@ -287,7 +299,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=24';
+import init, { App } from './pkg/hearth.js?v=25';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -300,7 +312,7 @@ const model = (name) => asset(`./models/${name}.bin?v=1`).then(async response =>
   return new Uint8Array(await response.arrayBuffer());
 });
 const [, campfire] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=24') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=25') }),
   model('campfire'),
 ]);
 const app = new App(canvas, campfire, reduced);
@@ -527,7 +539,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=7').then(({ setupSound }) => { soundFrame = setupSound(app); })
+  import('./sound.js?v=8').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>

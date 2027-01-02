@@ -76,14 +76,15 @@ pub enum Mood {
     Chilly,
     Grateful,
     Nestled,
+    Agog,
 }
 
 impl Mood {
-    pub const ALL: [Mood; 23] = [
+    pub const ALL: [Mood; 24] = [
         Mood::Content, Mood::Confused, Mood::Dizzy, Mood::Surprised, Mood::Happy, Mood::Sleepy,
         Mood::Gobble, Mood::Chew, Mood::Smug, Mood::Hungry, Mood::Effort, Mood::Ouch,
         Mood::Alert, Mood::Cross, Mood::Deadpan,
-        Mood::Wonder, Mood::Blow, Mood::Sheepish, Mood::Careful, Mood::Tender, Mood::Chilly, Mood::Grateful, Mood::Nestled,
+        Mood::Wonder, Mood::Blow, Mood::Sheepish, Mood::Careful, Mood::Tender, Mood::Chilly, Mood::Grateful, Mood::Nestled, Mood::Agog,
     ];
 }
 
@@ -266,6 +267,12 @@ impl Expr {
             Mood::Nestled => Expr {
                 low: Vec2::splat(0.08), brow: Vec4::new(-0.15, 0.0, -0.15, 0.0), blush: 1.,
                 wide: 0.88, smile: 1.06, wave: 0.0, ..r
+            },
+            // can't believe it, can't look away
+            Mood::Agog => Expr {
+                open: Vec2::splat(1.16), size: pair(1.20, 1.12), iris: 0.86, pupil: 0.74,
+                brow: brows(Vec2::new(-0.26, 0.066), Vec2::new(-0.20, 0.050)),
+                wide: 0.50, gape: 0.62, round: 1.0, smile: 0.0, wave: 0.0, sweat: 1.0, tilt: 0.03 * s, ..r
             },
             Mood::Wonder => Expr {
                 open: Vec2::splat(1.08), size: Vec2::splat(1.04), shine: 0.85,

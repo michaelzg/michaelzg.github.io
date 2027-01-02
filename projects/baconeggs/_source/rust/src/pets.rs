@@ -4,6 +4,7 @@ mod coat;
 mod lineup;
 
 use lineup::Lineup;
+pub(crate) use lineup::Rotation;
 
 use glam::{vec3, Mat3, Mat4, Vec2, Vec3, Vec4};
 use web_sys::{WebGl2RenderingContext as GL, WebGlBuffer};

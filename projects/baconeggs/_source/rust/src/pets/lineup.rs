@@ -9,17 +9,18 @@ fn take<T: Copy>(pool: &mut Vec<T>, rng: &mut Rng, eligible: impl Fn(T) -> bool)
     pool.swap_remove(index)
 }
 
-struct Rotation<T> {
+/// Everything comes round once before anything comes back.
+pub(crate) struct Rotation<T> {
     remaining: Vec<T>,
     last: Option<T>,
 }
 
 impl<T: Copy + PartialEq> Rotation<T> {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { remaining: Vec::new(), last: None }
     }
 
-    fn draw(&mut self, rng: &mut Rng, all: &[T], group: &[T]) -> T {
+    pub(crate) fn draw(&mut self, rng: &mut Rng, all: &[T], group: &[T]) -> T {
         if self.remaining.is_empty() {
             self.remaining.extend_from_slice(all);
         }

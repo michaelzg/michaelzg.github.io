@@ -77,6 +77,30 @@ impl Fx {
         }
     }
 
+    /// Grease and yolk thrown about. Most of it settles, and stays there for a while.
+    pub fn mess(&mut self, at: Vec3, n: usize) {
+        for i in 0..n {
+            let d = self.dir_up(1.7) * self.rng.range(0.9, 2.9);
+            let (life, size) = (self.rng.range(3.5, 11.0), self.rng.range(0.016, 0.042));
+            let c = match i % 4 {
+                0 => Vec4::new(1.0, 0.62, 0.10, 1.0),
+                1 => Vec4::new(0.95, 0.88, 0.74, 1.0),
+                _ => Vec4::new(0.66, 0.40, 0.13, 1.0),
+            };
+            self.push(at + Vec3::Y * 0.05, d, life, size, c, c * Vec4::new(0.7, 0.66, 0.6, 0.4), 7.5, 0.3, false);
+        }
+    }
+
+    /// Water flying off something wet, mostly one way.
+    pub fn water(&mut self, at: Vec3, way: Vec3, n: usize) {
+        for i in 0..n {
+            let d = way * self.rng.range(0.55, 1.15) + self.dir_up(1.1) * self.rng.range(0.3, 1.5);
+            let (life, size) = (self.rng.range(0.4, 0.95), self.rng.range(0.014, 0.034));
+            let c = if i % 3 == 0 { Vec4::new(0.95, 0.98, 1.0, 1.0) } else { Vec4::new(0.42, 0.62, 0.80, 1.0) };
+            self.push(at, d, life, size, c, c * Vec4::new(0.8, 0.9, 1.0, 0.2), 7.0, 0.3, false);
+        }
+    }
+
     /// Chips of eggshell flying off when an egg cracks.
     pub fn shell_bits(&mut self, at: Vec3) {
         for _ in 0..14 {

@@ -5,6 +5,7 @@ use glam::{Quat, Vec2, Vec3};
 use crate::face::Mood;
 use crate::firefly::Reply;
 use crate::firewood::{self, Gift};
+use crate::fish::{self, Flop};
 use crate::hiker::Visit;
 use crate::owl::{self, Shelter};
 use crate::pets::{self, Nap};
@@ -38,6 +39,14 @@ pub enum Cue {
     Splash { at: Vec3, n: usize },
     /// The skillet was jogged.
     Jolt { weight: f32 },
+    /// Something wet came down flat, in the pan or on the ground.
+    Slap { at: Vec3, along: Vec3, weight: f32, pan: bool },
+    /// Breakfast hit something it shouldn't have. The grease stays there for a while.
+    Mess { at: Vec3, n: usize },
+    /// Pond water, thrown at somebody.
+    Spray { at: Vec3, to: Vec3 },
+    /// A piece of food has come to rest on the ground, and nobody here wants it back.
+    Litter { node: usize, lie: Slice },
     /// Fire ran along something, from one end to the other.
     Scorch { from: Vec3, to: Vec3, ignited: bool },
 }
@@ -56,7 +65,7 @@ pub enum Look {
     At(Vec3),
 }
 
-/// Where a rasher is while somebody has hold of it: middle, turn, stretch, and how far it sags and droops.
+/// Where a piece of food is while somebody has hold of it: middle, turn, stretch, and how far it sags and droops.
 pub struct Slice {
     pub at: Vec3,
     pub rot: Quat,
@@ -79,15 +88,16 @@ pub enum Guest {
     Toast(Toast),
     Pets(Nap),
     Owl(Shelter),
+    Fish(Flop),
 }
 
 /// How many kinds there are, in the order the page numbers its buttons.
-pub const KINDS: usize = 7;
+pub const KINDS: usize = 8;
 
 /// The log can still be burning when the camper comes back for breakfast.
 pub fn choose(random: f32, last: [Option<usize>; 2], wood: bool, toast: bool, pets: bool, owl: bool) -> usize {
-    let mut options = [0, 1, 2, 0, 0, 0, 0];
-    let mut count = 3;
+    let mut options = [0, 1, 2, fish::KIND, 0, 0, 0, 0];
+    let mut count = 4;
     for (ready, kind) in [(wood, firewood::KIND), (toast, toast::KIND), (pets, pets::KIND), (owl, owl::KIND)] {
         if ready {
             options[count] = kind;
@@ -108,6 +118,7 @@ macro_rules! each {
             Guest::Toast($v) => $do,
             Guest::Pets($v) => $do,
             Guest::Owl($v) => $do,
+            Guest::Fish($v) => $do,
         }
     };
 }
@@ -122,6 +133,7 @@ impl Guest {
             Guest::Toast(_) => toast::KIND,
             Guest::Pets(_) => pets::KIND,
             Guest::Owl(_) => owl::KIND,
+            Guest::Fish(_) => fish::KIND,
         }
     }
 
@@ -158,7 +170,7 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.dir,
             Guest::Thief(_) => -1.0,
-            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) | Guest::Pets(_) | Guest::Owl(_) => 1.0,
+            Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) | Guest::Pets(_) | Guest::Owl(_) | Guest::Fish(_) => 1.0,
         }
     }
 
@@ -170,7 +182,7 @@ impl Guest {
             Guest::Firefly(v) => v.hand(side),
             Guest::Toast(v) => v.hand(side),
             Guest::Owl(v) => v.hand(side),
-            Guest::Firewood(_) | Guest::Pets(_) => None,
+            Guest::Firewood(_) | Guest::Pets(_) | Guest::Fish(_) => None,
         }
     }
 
@@ -179,11 +191,24 @@ impl Guest {
         match self {
             Guest::Hiker(v) => v.stone().0,
             Guest::Firefly(v) => v.ember().truncate(),
-            Guest::Firewood(_) | Guest::Pets(_) => Vec3::ZERO,
+            Guest::Firewood(_) | Guest::Pets(_) | Guest::Fish(_) => Vec3::ZERO,
             Guest::Toast(v) => v.right(),
             Guest::Owl(v) => v.perch,
             Guest::Thief(v) => v.rasher().map_or(Vec3::NEG_X, |s| s.at),
         }
+    }
+
+    /// Where a piece of food is, if this visitor has taken it from the pan.
+    pub fn slice(&self, node: usize) -> Option<Slice> {
+        match self {
+            Guest::Thief(v) if v.node == node => v.rasher(),
+            Guest::Fish(v) => v.slice(node),
+            _ => None,
+        }
+    }
+
+    pub fn fish(&self) -> Option<&Flop> {
+        if let Guest::Fish(v) = self { Some(v) } else { None }
     }
 
     pub fn owl(&self) -> Option<&Shelter> {
@@ -227,6 +252,6 @@ fn optional_visits_are_independent_and_never_come_three_times_in_a_row() {
             offered[k] = true;
             assert_ne!(choose(u, [Some(k); 2], wood, toast, pets, owl), k);
         }
-        assert_eq!(offered, [true, true, true, wood, toast, pets, owl]);
+        assert_eq!(offered, [true, true, true, wood, toast, pets, owl, true]);
     }
 }

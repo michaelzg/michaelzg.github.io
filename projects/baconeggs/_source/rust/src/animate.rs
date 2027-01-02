@@ -88,6 +88,7 @@ impl App {
             let side = reply.map_or(theta.cos(), |r| r.focus().normalize().dot(self.face.r));
             let side = v.owl().map_or(side, |v| v.right().dot(self.face.r));
             let side = v.pets().map_or(side, |v| v.right().dot(self.face.r));
+            let side = v.fish().map_or(side, |v| (v.draw().with_y(0.0) * 0.8).clamp_length_max(1.0).dot(self.face.r));
             0.30 * v.turn() * toast.map_or(side, |v| v.right().dot(self.face.r))
         });
         let away = theta + aside - self.head;
@@ -108,12 +109,13 @@ impl App {
 
         // snack choreography that drives the body: CHOMP, big chews, a gulp
         let ct = t - self.chomp_t;
+        let fish = self.visit.as_ref().and_then(Guest::fish).map_or(0.0, |v| v.flare());
         let snack_active = self.snack_on && self.chomp_t > self.saute_t;
         let jaw = if snack_active && ct > 0.14 && ct < CHEW_T - 0.5 { ((ct - 0.14) * TAU * 1.9).sin().max(0.0).powf(0.7) } else { 0.0 };
         let chomp_imp = if snack_active && ct < 0.25 { 1.0 - ct / 0.25 } else { 0.0 };
         let gulp = if snack_active && ct > CHEW_T - 0.5 && ct < CHEW_T { ((ct - (CHEW_T - 0.5)) / 0.5 * PI).sin() } else { 0.0 };
         let blast = self.blast();
-        self.flare = self.flare.max(blast).max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp).max(0.75 * self.expr.heat);
+        self.flare = self.flare.max(blast).max(0.62 * fish).max(0.22 * jaw).max(0.7 * chomp_imp).max(gulp).max(0.75 * self.expr.heat);
         Bite { age: ct, jaw, chomp: chomp_imp, gulp }
     }
 
@@ -136,6 +138,7 @@ impl App {
             + reply.map_or(Vec3::ZERO, |v| v.lean())
             + toast.map_or(Vec3::ZERO, |v| v.lean())
             + owl.map_or(Vec3::ZERO, |v| v.lean())
+            + self.visit.as_ref().and_then(Guest::fish).map_or(Vec3::ZERO, |v| v.lean())
             + self.mender.map_or(Vec3::ZERO, |a| self.face.r * self.arms[a].side * 0.16 * self.arms[a].ext);
         let lean_goal = lean_goal - Vec3::Y * 0.084 * self.weather.settle;
         self.lean = self.lean.lerp(lean_goal, 1.0 - 0.02f32.powf(dt));
@@ -226,6 +229,10 @@ impl App {
         }
         if let Some(v) = toast {
             self.lid = self.lid.min(v.lid());
+            self.mumble = 0.;
+        }
+        if let Some(v) = self.visit.as_ref().and_then(Guest::fish) {
+            self.lid = v.lid();
             self.mumble = 0.;
         }
         if let Some(v) = owl {
@@ -335,6 +342,9 @@ impl App {
         if let Some(v) = self.visit.as_ref().and_then(Guest::toast).filter(|_| look.is_some()) {
             v.expression(&mut goal);
         }
+        if let Some(v) = self.visit.as_ref().and_then(Guest::fish).filter(|_| look.is_some()) {
+            v.expression(&mut goal);
+        }
         if free && (self.weather.glance.is_some() || self.weather.settle > 0.) {
             let gaze = self.weather.glance.map_or(Vec2::ZERO, |p| self.gaze_at(p));
             self.weather.expression(&mut goal, gaze);
@@ -391,6 +401,12 @@ impl App {
             self.gust *= 1. + 0.52 * v.wind() - 0.38 * v.sputter() - 0.36 * v.shelter();
             self.flicker *= 1. - 0.30 * v.sputter();
         }
+
+        // fat on the fire, and then a faceful of pond
+        if let Some(v) = self.visit.as_ref().and_then(Guest::fish) {
+            self.gust *= 1. + 0.34 * v.flare() - 0.50 * v.sputter();
+            self.flicker *= 1. - 0.34 * v.sputter();
+        }
     }
 
     /// The toss. Every flip rolls its own strength, timing and flights.
@@ -426,6 +442,14 @@ impl App {
                 let k = a * (-6.5 * q).exp();
                 n.t.y += 0.050 * k * (q * 34.0).sin().abs();
                 n.r *= Quat::from_axis_angle(axis, 0.034 * k * (q * 29.0).sin()) * Quat::from_axis_angle(handle, 0.026 * k * (q * 37.0).sin());
+            }
+            if let Some(Guest::Fish(v)) = &mut self.visit {
+                let tip = v.rock();
+                let n = &mut self.nodes[pan];
+                if tip != Vec3::ZERO {
+                    n.r = Quat::from_axis_angle(Vec3::Y.cross(tip).normalize(), tip.length()) * n.r;
+                }
+                v.pan = Mat4::from_rotation_translation(n.r, n.t) * Mat4::from_rotation_translation(n.br, n.bt).inverse();
             }
         }
         {
@@ -634,8 +658,10 @@ impl App {
                 world = Some((p, r, bs * sc));
             }
             FState::Taken => {
-                if let Some(s) = self.visit.as_ref().and_then(|v| v.thief()).and_then(|v| v.rasher()) {
+                if let Some(s) = self.visit.as_ref().and_then(|v| v.slice(ni)) {
                     world = Some((s.at, s.rot, bs * s.size));
+                } else {
+                    self.nodes[ni].s = Vec3::ZERO;
                 }
             }
             FState::Falling => {
@@ -751,13 +777,14 @@ impl App {
         }
     }
 
-    /// Once he has eaten everything, or a thief finds no bacon left to steal, breakfast rains down from above.
+    /// Once he has eaten everything, or a visitor he has sent for finds too little left to steal or to spoil, breakfast rains down from above.
     fn step_refill(&mut self) {
         let t = self.clock;
         let no_bacon = self.sent_for == Some(1) && self.visit.is_none() && self.food.iter().all(|f| f.is_egg || f.state == FState::Eaten);
+        let no_mess = self.sent_for == Some(crate::fish::KIND) && self.visit.is_none() && !self.worth_spoiling();
         if !self.refill_on
             && !self.snack_on
-            && (no_bacon || self.food.iter().all(|f| f.state == FState::Eaten))
+            && (no_bacon || no_mess || self.food.iter().all(|f| f.state == FState::Eaten))
             && self.arms.iter().all(|a| a.phase == APhase::Rest)
             && t > self.last_eat + 1.4
         {

@@ -6,6 +6,8 @@ use web_sys::{WebGl2RenderingContext as GL, WebGlFramebuffer};
 
 use crate::firefly::Reply;
 use crate::firewood::{self, Gift};
+use crate::ants;
+use crate::fish::{self, Flop};
 use crate::gfx::{self, Prog, Target};
 use crate::guest::Guest;
 use crate::hiker::{self, Visit};
@@ -48,6 +50,7 @@ struct Guests<'a> {
     toast: Option<&'a Toast>,
     nap: Option<&'a Nap>,
     shelter: Option<&'a Shelter>,
+    fish: Option<&'a Flop>,
     /// Every piece to draw. The first `boots` of them use the boot shader.
     cast: Vec<(&'a Piece, Pose)>,
     boots: usize,
@@ -83,9 +86,11 @@ impl App {
         self.draw_grove(&f);
         self.draw_guests(&f, &guests);
         self.draw_shells(&f, &guests);
+        self.draw_scraps(&f, &guests);
         self.draw_ink(&f, &guests);
         self.draw_firefly(&f);
         pitch.cutaway(guests.opacity);
+        self.ants.draw(&self.gl, &self.colony, &f.vp, f.cam, &f.sky, self.flicker);
 
         self.draw_weather(&f, pitch);
         self.resolve(&rt);
@@ -105,7 +110,9 @@ impl App {
         });
         let bacon = Vec3::new(b0, b1, b2);
         let eggs = Vec3::new(e0, e1, e2);
-        let heat = (bacon + eggs).element_sum() / 6.0;
+        // a wet fish fries louder than all six
+        let fish = self.visit.as_ref().and_then(Guest::fish).map_or(0.0, Flop::sizzle);
+        let heat = ((bacon + eggs).element_sum() / 6.0).max(fish);
         let gift = self.visit.as_ref().and_then(Guest::firewood);
         let reply = self.reply();
         let (tail, puff) = reply.map_or((Vec4::ZERO, Vec4::ZERO), |v| v.breath(self.mouth_world()));
@@ -202,6 +209,9 @@ impl App {
             out.extend(r.tail.iter().map(|p| (p, Pose { limb: f.tail, ..rigid(Mat4::IDENTITY, Vec4::new(4.0, thief::SIZE * (1.0 + 0.75 * f.puff), 0.0, 0.0)) })));
         } else if let (Some(v), Some(owl)) = (self.visit.as_ref().and_then(Guest::owl), &self.owl) {
             owl.cast(v, &mut out);
+        } else if let Some(v) = self.visit.as_ref().and_then(Guest::fish) {
+            // it comes from under the tarp, if that's up, and not through it
+            if self.weather.cover < 0.2 || !v.falling() || v.mid().y < 2.6 { self.shoal.cast(v, &mut out); }
         } else if let (Some(v), Some(pets)) = (self.visit.as_ref().and_then(Guest::pets), &self.pets) {
             pets.cast(&self.gl, v, &mut out);
         } else if let (Some(v), Some((kit, _))) = (self.visit.as_ref().and_then(Guest::toast), &self.toast) {
@@ -227,7 +237,7 @@ impl App {
             Kind::Bacon(_) => {
                 let ph = self.bacon_phase.get(&ni).copied().unwrap_or(0.0);
                 let curl = 0.5 + 0.5 * (self.time * 1.6 + ph).sin();
-                let hold = self.visit.as_ref().and_then(|v| v.thief()).filter(|v| v.node == ni).and_then(|v| v.rasher());
+                let hold = self.visit.as_ref().and_then(|v| v.slice(ni));
                 (Vec4::new(1.0, half.x, curl * (1.0 + self.boost), ph), hold.map_or(Vec2::ZERO, |s| s.sag))
             }
             Kind::Yolk | Kind::Egg(_) => {
@@ -268,7 +278,10 @@ impl App {
         let seated = gift.filter(|v| v.seated() > 0.);
         let nap = self.visit.as_ref().and_then(Guest::pets);
         let shelter = self.visit.as_ref().and_then(Guest::owl);
-        let walk = if let Some(v) = shelter {
+        let fish = self.visit.as_ref().and_then(Guest::fish);
+        let walk = if let Some(v) = fish {
+            Some(light::walk_matrix(v.mid()))
+        } else if let Some(v) = shelter {
             Some(light::walk_matrix(v.feet()))
         } else if let Some(v) = nap {
             Some(light::walk_matrix(v.center()))
@@ -289,7 +302,7 @@ impl App {
             .or_else(|| toast.map(|v| v.opacity()))
             .unwrap_or(-1.);
         let cutaway = seated.map_or(0., |v| v.cutaway(cam));
-        Guests { walker, figure, gift, toast, nap, shelter, cast, boots, camper, square, walk, opacity, cutaway }
+        Guests { walker, figure, gift, toast, nap, shelter, fish, cast, boots, camper, square, walk, opacity, cutaway }
     }
 
     /// The key light's shadow maps: one for the camp, one for whoever is visiting.
@@ -344,6 +357,7 @@ impl App {
         for prog in [&p.iron, &p.oil, &p.bacon, &p.white, &p.yolk, &p.ground, &p.wood] {
             self.lights(&prog.bind(gl), f, guests.walk.as_ref());
         }
+        for prog in [&p.bacon, &p.white, &p.yolk] { prog.bind(gl).v4("uBite", Vec4::ZERO); }
 
         for prog in [&p.iron, &p.wood, &p.ground] {
             prog.bind(gl).v4("uKindling", f.kindling).v4("uGreen", f.green).v4("uGold", f.gold).v4("uBreath", f.puff);
@@ -436,6 +450,9 @@ impl App {
                             let (a, b) = (v.feet(), v.right() * 0.33);
                             let shadow = Vec4::new(a.x - b.x, a.z - b.z, a.x + b.x, a.z + b.z);
                             u.v4("uSole0", shadow).v4("uSole1", shadow).v2("uLift", Vec2::ZERO).f("uWalk", 1. - v.dusk());
+                        } else if let Some(v) = guests.fish {
+                            let (line, lift) = v.shadow();
+                            u.v4("uSole0", line).v4("uSole1", line).v2("uLift", Vec2::splat(lift)).f("uWalk", 1. - v.dusk());
                         } else if guests.camper {
                             u.v2("uLift", Vec2::splat(1.));
                         } else if let Some(raccoon) = &guests.figure {
@@ -469,7 +486,7 @@ impl App {
 
     fn draw_guests(&self, f: &Frame, guests: &Guests) {
         let gl = &self.gl;
-        let &Guests { gift, toast, nap, shelter, boots, camper, square, opacity, cutaway, .. } = guests;
+        let &Guests { gift, toast, nap, shelter, fish, boots, camper, square, opacity, cutaway, .. } = guests;
         let (cast, figure, day, fading) = (&guests.cast, &guests.figure, f.sky.day, guests.fading());
         if !cast.is_empty() {
             if day > 0. || fading {
@@ -478,6 +495,8 @@ impl App {
             }
             let u = if let (Some(owl), Some(v)) = (&self.owl, shelter) {
                 owl.paint(gl, v)
+            } else if let Some(u) = fish.and_then(|v| self.shoal.paint(gl, v)) {
+                u
             } else if let (Some(pets), Some(_)) = (&self.pets, nap) {
                 pets.paint(gl)
             } else if camper {
@@ -504,10 +523,10 @@ impl App {
             }
             for (p, pose) in &cast[boots..] {
                 if toast.is_some() && p.part >= toast::FIRST_PROP as f32 { continue; }
-                if camper || nap.is_some() || shelter.is_some() { gl.front_face(pose.winding()); }
+                if camper || nap.is_some() || shelter.is_some() || fish.is_some() { gl.front_face(pose.winding()); }
                 pose.send(&u);
                 let normal = Mat3::from_mat4(pose.model);
-                let normal = if shelter.is_some() || (figure.is_some() && p.part == 1.) { normal.inverse().transpose() } else { normal };
+                let normal = if shelter.is_some() || fish.is_some() || (figure.is_some() && p.part == 1.) { normal.inverse().transpose() } else { normal };
                 u.m3("uNrmMat", &normal).f("uPart", p.part);
                 p.mesh.draw(gl, GL::TRIANGLES);
             }
@@ -541,6 +560,43 @@ impl App {
         gl.disable(GL::BLEND);
     }
 
+    /// Each piece the ants have, as its meshes and where they are.
+    fn scraps(&self) -> impl Iterator<Item = (&ants::Scrap, usize, &crate::Prim, Mat4)> {
+        self.colony.scraps().flat_map(move |s| {
+            let yolk = s.egg.then(|| {
+                let n = &self.nodes[self.yolk_nodes[s.food - 3]];
+                (self.yolk_nodes[s.food - 3], s.world * Mat4::from_scale_rotation_translation(n.bs, n.br, n.bt))
+            });
+            std::iter::once((self.food[s.food].node, s.world)).chain(yolk)
+                .filter_map(|(ni, m)| self.nodes[ni].mesh.map(|mesh| (ni, mesh, m)))
+                .flat_map(move |(ni, mesh, m)| self.meshes[mesh].iter().map(move |p| (s, ni, p, m)))
+        })
+    }
+
+    /// Cold on the ground, a rasher keeps the curl it landed with.
+    fn stiff(&self, ni: usize, prim: &crate::Prim) -> Vec4 {
+        if matches!(prim.kind, Kind::Bacon(_)) { Vec4::new(1., prim.half.x, 0.5, self.bacon_phase.get(&ni).copied().unwrap_or(0.)) } else { Vec4::ZERO }
+    }
+
+    /// Food on the ground, as far as the ants have left it.
+    fn draw_scraps(&self, f: &Frame, guests: &Guests) {
+        let gl = &self.gl;
+        for (s, ni, prim, model) in self.scraps() {
+            let prog = match prim.kind { Kind::Bacon(_) => &self.p.bacon, Kind::Egg(_) => &self.p.white, Kind::Yolk => &self.p.yolk, _ => continue };
+            let u = prog.bind(gl);
+            self.lights(&u, f, guests.walk.as_ref());
+            let (bite, way) = s.bite();
+            u.v4("uBite", Vec4::from_array(bite)).v2("uBiteWay", way).m4("uModel", &model).m3("uNrmMat", &Mat3::from_mat4(model).inverse().transpose())
+                .v3("uSmear", Vec3::ZERO).v4("uDeform", self.stiff(ni, prim)).v2("uWob", Vec2::ZERO).v2("uWob2", Vec2::ZERO);
+            match prim.kind {
+                Kind::Bacon(seed) => { u.f("uSeed", seed).v2("uHalf", Vec2::new(prim.half.x, prim.half.z)); }
+                Kind::Egg(k) => { u.f("uSeed", k as f32 * 3.7 + 1.0).v3("uYolk", self.yolks[k]); }
+                _ => {}
+            }
+            prim.mesh.draw(gl, GL::TRIANGLES);
+        }
+    }
+
     /// Raw eggs falling in their shells during a refill.
     fn draw_shells(&self, f: &Frame, guests: &Guests) {
         let gl = &self.gl;
@@ -570,11 +626,11 @@ impl App {
     /// Ink: a darker mix of each thing's own colour, swelling and thinning like a pen.
     fn draw_ink(&self, f: &Frame, guests: &Guests) {
         let (gl, view, dpr) = (&self.gl, f.view, f.dpr);
-        let &Guests { toast, nap, shelter, boots, camper, square, opacity, cutaway, .. } = guests;
+        let &Guests { toast, nap, shelter, fish, boots, camper, square, opacity, cutaway, .. } = guests;
         let (cast, day, fading) = (&guests.cast, f.sky.day, guests.fading());
         gl.cull_face(GL::FRONT);
         let u = self.p.hull.bind(gl);
-        u.m4("uView", &f.view).m4("uProj", &f.proj).v2("uRes", self.size.res()).f("uTime", self.time).f("uDusk", 0.).i("uPaint", 5);
+        u.m4("uView", &f.view).m4("uProj", &f.proj).v2("uRes", self.size.res()).f("uTime", self.time).f("uDusk", 0.).i("uPaint", 5).v4("uBite", Vec4::ZERO);
         for &ni in &self.order {
             let Some(mi) = self.nodes[ni].visible_mesh() else { continue };
             let model = self.nodes[ni].world;
@@ -598,7 +654,15 @@ impl App {
                 prim.mesh.draw(gl, GL::TRIANGLES);
             }
         }
-        u.v3("uSmear", Vec3::ZERO).v3("uLimbUp", square);
+        u.v3("uSmear", Vec3::ZERO).v2("uWob", Vec2::ZERO);
+        for (s, ni, prim, model) in self.scraps() {
+            let (w, col) = match prim.kind { Kind::Bacon(_) => (1.9, 0x3d0f18), Kind::Egg(_) => (1.8, 0x4a2014), _ => (1.6, 0x7a2c06) };
+            let (bite, way) = s.bite();
+            u.v4("uBite", Vec4::from_array(bite)).v2("uBiteWay", way).m4("uModel", &model).m3("uNrmMV", &Mat3::from_mat4(view * model).inverse().transpose())
+                .v4("uDeform", self.stiff(ni, prim)).f("uWidth", w * dpr).v3("uCol", srgb(col));
+            prim.mesh.draw(gl, GL::TRIANGLES);
+        }
+        u.v4("uBite", Vec4::ZERO).v3("uLimbUp", square);
         let raid = guests.figure.as_ref().map(|f| f.dim);
         if (day > 0. || fading) && !cast.is_empty() { gl.enable(GL::BLEND); }
         u.v3("uHorizon", f.sky.horizon).f("uDay", day);
@@ -617,6 +681,9 @@ impl App {
             } else if shelter.is_some() {
                 gl.front_face(pose.winding());
                 owl::INK[p.part as usize]
+            } else if fish.is_some() {
+                gl.front_face(pose.winding());
+                fish::INK[p.part as usize]
             } else if nap.is_some() {
                 gl.front_face(pose.winding());
                 pets::INK[p.part as usize % pets::INK.len()]
@@ -625,7 +692,7 @@ impl App {
             } else {
                 [(2.3, 0x1a0c10), (2.3, 0x0b070f), (1.1, 0x4a0f10), (1.0, 0x4a2a10), (1.7, 0x3a2430), (2.1, 0x141414)][p.part as usize]
             };
-            let far = nap.map_or_else(|| shelter.map_or(raid.unwrap_or(0.), |v| v.dusk()), |_| pose.flop.x);
+            let far = nap.map_or_else(|| shelter.map(|v| v.dusk()).or(fish.map(|v| v.dusk())).or(raid).unwrap_or(0.), |_| pose.flop.x);
             pose.send(&u);
             u.m3("uNrmMV", &Mat3::from_mat4(view * pose.model).inverse().transpose());
             u.f("uWidth", w * dpr).v3("uCol", srgb(col)).f("uDusk", far);
@@ -866,6 +933,11 @@ impl App {
                     .f("uAspect", 0.67).f("uOpacity", opacity);
                 self.quad.draw(gl, GL::TRIANGLES);
             }
+        }
+
+        if let Some((at, opacity)) = self.visit.as_ref().and_then(Guest::fish).and_then(Flop::smoke) {
+            u.v3("uCenter", at).v2("uSize", Vec2::new(0.9, 1.15)).f("uSeed", 4.1).f("uAspect", 0.78).f("uOpacity", opacity);
+            self.quad.draw(gl, GL::TRIANGLES);
         }
 
         // splashes, shell chips, crumbs and sparks

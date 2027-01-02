@@ -186,6 +186,13 @@ export class App {
         }
     }
     /**
+     * Testing aid: one particular fish, by its place in `SPECIES`, right now.
+     * @param {number} kind
+     */
+    debug_fish(kind) {
+        wasm.app_debug_fish(this.__wbg_ptr, kind);
+    }
+    /**
      * Testing aid: hold one expression, by its place in `Mood::ALL`.
      * @param {number} k
      */
@@ -467,7 +474,7 @@ export class App {
         return ret;
     }
     /**
-     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl). They come at once, or as soon as the fire is free.
+     * Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl, 7 fish). They come at once, or as soon as the fire is free.
      * @param {number} kind
      */
     send_for(kind) {

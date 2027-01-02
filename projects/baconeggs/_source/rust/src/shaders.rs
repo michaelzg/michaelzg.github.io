@@ -48,6 +48,8 @@ vec3 hash3(vec2 p){
 /// 10 the camper's smile (strength), 11 her hair (swing).
 /// 12 walking trousers (shin and thigh lengths, knee rotation in uLimb).
 /// 13 the owl's wing (height of the arch).
+/// 14 a fish (curve of its front half, of its back half, how far it has swelled up). uWob swings a fin out from the
+///    hinge at uFlop, or opens the mouth there.
 /// 0 is rigid.
 const DEFORM: &str = r#"
 layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNrm; layout(location=2) in vec2 aUv;
@@ -65,7 +67,19 @@ void wrist(inout vec3 p, inout vec3 n, vec3 pivot, vec3 axis){
   n = normalize(mix(n, uLimb*n, k));
 }
 void deform(inout vec3 p, inout vec3 n){
-  if (uDeform.x > 12.5) {
+  if (uDeform.x > 13.5) {
+    // Each half of the spine is an arc, so both ends can whip up, or one each way.
+    float side = p.z < 0. ? -1. : 1.;
+    vec3 hinge = uFlop*vec3(1., 1., side);
+    if (uWob.x != 0.) { p.xz = spun(p.xz - hinge.xz, -side*uWob.x) + hinge.xz; n.xz = spun(n.xz, -side*uWob.x); }
+    if (uWob.y != 0.) p.yz = hinge.yz*vec2(1., 0.) + (p.yz - hinge.yz*vec2(1., 0.))*vec2(uWob.y, 0.55 + 0.45*uWob.y);
+    p.yz *= 1. + uDeform.w*exp(-7.*p.x*p.x);
+    float k = p.x > 0. ? uDeform.y : uDeform.z, a = k*p.x;
+    vec2 T = vec2(cos(a), sin(a)), N = vec2(-T.y, T.x);
+    vec2 spine = abs(k) < 1e-3 ? vec2(p.x, 0.) : vec2(T.y, 1. - T.x)/k;
+    p.xz = spine + N*p.z;
+    n.xz = T*n.x + N*n.z;
+  } else if (uDeform.x > 12.5) {
     // Bend the flight feathers from the wrist and flatten them at the tip.
     float t = p.x/1.45;
     p.y += uDeform.y*4.*t*(1.-t);
@@ -286,9 +300,28 @@ vec4 cell(vec2 p, float scale, float seed, float rMin, float rMax){
 
 /// Bacon as a background painter would letter it: wandering streaks of fat, ink where fat meets lean, grain
 /// strokes, a crisped hem, blisters, and hard wet highlights on the crests of the ruffles.
+/// Where the ants have been. A piece goes bite by bite from one edge to the other.
+const BITE: &str = r#"
+uniform vec4 uBite; uniform vec2 uBiteWay;     // its middle on the ground, its reach, how much has gone; the way it goes from
+// distance in from the nearest bite, or less than nothing inside one
+float bitten(vec3 w){
+  if (uBite.w <= 0.) return 1.;
+  const float B = 0.078;
+  vec2 p = w.xz - uBite.xy, id = floor(p/B);
+  float edge = 1.18 - 2.36*uBite.w, near = 1.;
+  for (int i = 0; i < 25; i++) {
+    vec2 c = id + vec2(float(i%5) - 2., float(i/5) - 2.);
+    vec2 h = fract(sin(vec2(dot(c, vec2(12.99, 78.23)), dot(c, vec2(39.35, 11.14))) + uBite.x)*4375.85);
+    c = (c + 0.5 + 0.5*(h - 0.5))*B;
+    if (dot(c, uBiteWay)/uBite.z + 0.20*(h.x - 0.5) > edge) near = min(near, length(p - c) - B*(0.98 + 0.22*h.y));
+  }
+  return near;
+}
+"#;
+
 pub fn bacon_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{BITE}{CELLS}{}",
         r#"
 uniform float uSeed; uniform vec2 uHalf;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
@@ -297,6 +330,7 @@ float streak(float v, float x, float mid, float wide, float s){
   return wide*(0.55 + 0.75*snoise(vec3(x*2.6, s*3.1, 0.5))) - abs(v - mid);
 }
 void main(){
+  float gnawed = bitten(vW); if (gnawed < 0.) discard;
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW);
   float s = uSeed, W = 2.0*uHalf.y;
@@ -358,6 +392,7 @@ void main(){
   float rim = cut(0.52, 1.0 - max(dot(n, v), 0.0) + 0.06*n1)*smoothstep(-0.1, 0.35, dot(n.xz, normalize(vW.xz + 1e-4)));
   col = mix(col, rgb(0xff8a34)*uFire, rim*0.55);
   o = vec4(col, 1.0); oG = vec4(0.0);
+  o.rgb = mix(o.rgb, rgb(0x3d0f18), 1. - cut(0.011, gnawed));
 }"#
     )
 }
@@ -365,12 +400,13 @@ void main(){
 /// Egg white: a skin of cool and warm whites, gold-to-char lace at the hem, blisters, pepper, and wet gloss.
 pub fn white_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{CELLS}{}",
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{BITE}{CELLS}{}",
         r#"
 uniform float uSeed; uniform vec3 uYolk;   // yolk centre and radius, on the egg
 uniform float uBoost;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 void main(){
+  float gnawed = bitten(vW); if (gnawed < 0.) discard;
   vec3 n = normalize(vN); if (!gl_FrontFacing) n = -n;
   vec3 v = normalize(uCam - vW);
   vec2 p = vL.xz; float s = uSeed;
@@ -421,6 +457,7 @@ void main(){
   float rim = cut(0.58, 1.0 - max(dot(n, v), 0.0) + 0.05*n1)*smoothstep(-0.1, 0.35, dot(n.xz, normalize(vW.xz + 1e-4)));
   col = mix(col, rgb(0xff9a44)*uFire, rim*0.5);
   o = vec4(col, 1.0); oG = vec4(0.0);
+  o.rgb = mix(o.rgb, rgb(0x6a3a22), 1. - cut(0.011, gnawed));
 }"#
     )
 }
@@ -429,11 +466,12 @@ void main(){
 /// window-shaped highlight every hand-painted glossy thing of the period has.
 pub fn yolk_fs() -> String {
     format!(
-        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{}",
+        "{HEAD}{COMMON}{LIGHTS}{SHADOW}{BITE}{}",
         r#"
 uniform vec2 uWob2;
 in vec3 vW; in vec3 vN; in vec2 vUv; in vec3 vL;
 void main(){
+  float gnawed = bitten(vW); if (gnawed < 0.) discard;
   vec3 n = normalize(vN), v = normalize(uCam - vW);
   vec3 r = normalize(cross(vec3(0.0, 1.0, 0.0), v)), u = cross(v, r);
   vec2 m = vec2(dot(n, r), dot(n, u));                      // where on the ball this is, as the viewer sees it
@@ -464,6 +502,7 @@ void main(){
   col = mix(col, vec3(1.08, 1.04, 0.92), 1.0 - cut(0.045, length((m - vec2(0.16, 0.60) - uWob2*0.8)*vec2(1.0, 1.4))));
   col = mix(col, rgb(0xff8a34)*uFire, cut(0.70, m.x*0.35 - m.y*0.94)*0.35);
   o = vec4(col, 1.0); oG = vec4(0.0);
+  o.rgb = mix(o.rgb, rgb(0x7a2c06), 1. - cut(0.011, gnawed));
 }"#
     )
 }
@@ -1398,10 +1437,12 @@ pub fn hull_vs() -> String {
         r#"
 uniform mat4 uModel; uniform mat4 uView; uniform mat4 uProj; uniform mat3 uNrmMV;
 uniform float uWidth; uniform vec2 uRes; uniform vec3 uSmear; uniform sampler2D uPaint;
+out vec3 vW;
 void main(){
   vec3 p = aPos, n = aNrm; deform(p, n);
   vec4 wp = uModel * vec4(p, 1.0);
   if (dot(uSmear, uSmear) > 1e-6) wp.xyz -= uSmear*smoothstep(-0.1, 1.0, -dot(normalize(mat3(uModel)*n), normalize(uSmear)));
+  vW = wp.xyz;
   vec4 clip = uProj * uView * wp;
   vec2 d = (uProj * vec4(normalize(uNrmMV * n), 0.0)).xy * uRes;
   float l = length(d);
@@ -1414,12 +1455,14 @@ void main(){
 
 pub fn hull_fs() -> String {
     format!(
-        "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{CUTAWAY}{}",
+        "{HEAD}uniform vec3 uHorizon; uniform float uDay;\n{FADE}{CUTAWAY}{BITE}{}",
         r#"
+in vec3 vW;
 uniform vec3 uCol; uniform float uDusk;
 layout(location=0) out vec4 o; layout(location=1) out vec4 oG;
 void main(){
   cutaway();
+  if (bitten(vW) < 0.) discard;
   o = visitorColor(uCol, uDusk);
   oG = vec4(0.);
 }"#
@@ -1875,4 +1918,8 @@ pub fn pets_fs() -> String {
 
 pub fn owl_fs() -> String {
     format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("owl.glsl"))
+}
+
+pub fn fish_fs() -> String {
+    format!("{HEAD}{COMMON}{LIGHTS}{WARM}{SHADOW}{FADE}{}", include_str!("fish.glsl"))
 }

@@ -16,7 +16,7 @@ const takes = {
 };
 
 // These are cue bits, separate from the alternate takes in moments.mp3.
-const PUFF = 14, PULSE = 15, HOOT = 29, RUFFLE = 30;
+const PUFF = 14, PULSE = 15, HOOT = 29, RUFFLE = 30, SLAP = 31;
 
 // Soft air through two low-pass filters, or a tiny glassy ping with an airy attack.
 function replySound(context, puff) {
@@ -61,6 +61,29 @@ function owlSound(context, hoot) {
       const flutter = brush(28 * t) + 0.78 * brush(30 * (t - 0.14)) + 0.5 * brush(36 * (t - 0.25));
       samples[i] = 0.37 * (air - down) * flutter;
     }
+  }
+  return buffer;
+}
+
+// A wet fish meeting something hard: a sharp slap, the thud of its weight and
+// a squelch that squeezes shut a moment later.
+function slapSound(context) {
+  const rate = context.sampleRate;
+  const buffer = context.createBuffer(1, Math.round(rate * 0.34), rate);
+  const samples = buffer.getChannelData(0);
+  let air = 0, low = 0, high = 0, thud = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / rate, late = Math.max(0, t - 0.055);
+    const noise = Math.random() * 2 - 1;
+    air += 0.5 * (noise - air);
+    // a resonance sliding down through the squelch
+    const hz = 420 + 1500 * Math.exp(-17 * late), f = 2 * Math.sin(Math.PI * hz / rate);
+    low += f * high;
+    high += f * (noise - low - 0.28 * high);
+    thud += 2 * Math.PI * (68 + 130 * Math.exp(-42 * t)) / rate;
+    samples[i] = 0.34 * air * Math.exp(-62 * t)
+      + 0.3 * Math.sin(thud) * Math.exp(-20 * t) * (1 - Math.exp(-900 * t))
+      + 0.1 * high * 26 * late * Math.exp(1 - 26 * late);
   }
   return buffer;
 }
@@ -194,6 +217,7 @@ function createMixer(app, partial) {
     [PULSE]: () => replySound(context, false),
     [HOOT]: () => owlSound(context, true),
     [RUFFLE]: () => owlSound(context, false),
+    [SLAP]: () => slapSound(context),
   };
   const effects = {};
   let heat, sleep, active, requestedWeather, rainLevel;

@@ -10,6 +10,8 @@ mod dust;
 mod face;
 mod firefly;
 mod firewood;
+mod fish;
+mod ants;
 mod flame;
 mod fx;
 mod gfx;
@@ -386,6 +388,7 @@ mod sound {
     pub const DROP: u32 = 1 << 28;
     pub const HOOT: u32 = 1 << 29;
     pub const RUFFLE: u32 = 1 << 30;
+    pub const SLAP: u32 = 1 << 31;
 
     pub fn pan(from: f32, to: f32, duration: f32) -> u32 {
         let due = |at: f32| from < at * duration && at * duration <= to;
@@ -666,6 +669,9 @@ pub struct App {
     toast: Option<(Vec<Piece>, Prog)>,
     pets: Option<pets::Pets>,
     owl: Option<owl::Pepper>,
+    shoal: fish::Shoal,
+    colony: ants::Colony,
+    ants: ants::Ink,
     beds: [firewood::Bed; 2],
     timber: [charcoal::Timber; 2],
     visit: Option<Guest>,
@@ -942,6 +948,7 @@ impl App {
             spray: rain::Spray::new(&gl).map_err(err)?,
             tarp: tarp::Tarp::new(&gl).map_err(err)?,
             grove: grove::Grove::new(&gl).map_err(err)?,
+            ants: ants::Ink::new(&gl).map_err(err)?,
             gl,
             p,
             nodes,
@@ -1065,6 +1072,8 @@ impl App {
             toast: None,
             pets: None,
             owl: None,
+            shoal: fish::Shoal::new(),
+            colony: ants::Colony::new(),
             beds,
             timber,
             visit: None,
@@ -1272,7 +1281,7 @@ impl App {
         if self.sent_for == Some(owl::KIND) { self.sent_for = None; }
     }
 
-    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl). They come at once, or as soon as the fire is free.
+    /// Send for a visitor (0 hiker, 1 raccoon, 2 firefly, 3 firewood, 4 toast, 5 pets, 6 owl, 7 fish). They come at once, or as soon as the fire is free.
     pub fn send_for(&mut self, kind: usize) {
         if kind < guest::KINDS && self.on_stage() != kind as i32 {
             self.sent_for = Some(kind);
@@ -1332,6 +1341,11 @@ impl App {
     /// Testing aid: send the hiker past now, to the right (1) or the left (-1), or the raccoon (0).
     pub fn debug_visit(&mut self, dir: f32) {
         if dir == 0.0 { self.start_raid() } else { self.start_hike(dir.signum()) };
+    }
+
+    /// Testing aid: one particular fish, by its place in `SPECIES`, right now.
+    pub fn debug_fish(&mut self, kind: usize) {
+        self.start_fish(kind % fish::KINDS);
     }
 
     /// Testing aid (#snack in the URL): every flip sends `n` pieces to the flame hands.
@@ -1420,6 +1434,7 @@ impl App {
     fn tap(&mut self) {
         let t = self.clock;
         let busy = self.refill_on
+            || matches!(self.visit, Some(Guest::Fish(_)))
             || self.snack_on
             || t - self.saute_t < self.toss_dur + 0.1
             || self.arms.iter().any(|a| a.phase != APhase::Rest)
@@ -1693,6 +1708,9 @@ impl App {
         if let Guest::Owl(owl) = v {
             return owl.framing(aspect, self.target, self.radius, view);
         }
+        if let Guest::Fish(catch) = v {
+            return catch.framing(aspect, self.target, self.radius, view);
+        }
         if let Guest::Pets(nap) = v {
             return nap.framing(Vec2::new(self.css_w, self.css_h), self.target, self.radius, view);
         }
@@ -1774,6 +1792,28 @@ impl App {
         true
     }
 
+    /// A fish, a different kind each time, for whatever is in the pan.
+    /// Whether the pan holds two eggs and two rashers, which is what it takes to make a proper mess.
+    fn worth_spoiling(&self) -> bool {
+        [true, false].into_iter().all(|egg| self.food.iter().filter(|f| f.is_egg == egg && f.state == FState::Pan).count() >= 2)
+    }
+
+    fn start_fish(&mut self, kind: usize) -> bool {
+        if let Err(e) = self.shoal.land(&self.gl, kind) {
+            web_sys::console::error_1(&e.into());
+            return false;
+        }
+        let pan = &self.nodes[self.i_pan];
+        let rest = Mat4::from_scale_rotation_translation(pan.bs, pan.br, pan.bt);
+        let plates: Vec<fish::Plate> = self.food.iter().filter(|f| f.state == FState::Pan).map(|f| {
+            let n = &self.nodes[f.node];
+            (f.node, f.is_egg, rest.transform_point3(n.bt), pan.br * n.br)
+        }).collect();
+        let visit = fish::Flop::new(kind, self.theta, self.reduced, &mut self.rng, &plates);
+        self.begin(Guest::Fish(visit));
+        true
+    }
+
     fn begin(&mut self, who: Guest) {
         let kind = who.kind();
         self.visits[kind] += 1;
@@ -1808,6 +1848,14 @@ impl App {
             2 => {
                 self.begin(Guest::Firefly(firefly::Reply::new(&self.perches, self.theta, self.visits[2], self.reduced)));
                 true
+            }
+            fish::KIND => {
+                // wait until there is enough in the pan
+                let enough = self.worth_spoiling();
+                enough && {
+                    let kind = self.shoal.draw(&mut self.rng);
+                    self.start_fish(kind)
+                }
             }
             owl::KIND if self.owl.is_some() => {
                 self.begin(Guest::Owl(owl::Shelter::new(
@@ -1848,10 +1896,14 @@ impl App {
     fn step_visit(&mut self, dt: f32) {
         let t = self.clock;
         self.prints.retain(|(_, born)| t - born < PRINT_LIFE);
+        self.colony.step(dt);
         let Some(mut v) = self.visit.take() else {
             self.next_guest();
             return;
         };
+        if let Guest::Fish(v) = &mut v {
+            v.mouth = self.mouth_world();
+        }
         for cue in v.step(dt) {
             match cue {
                 Cue::Foley(bit) => self.pending_sounds |= bit,
@@ -1915,6 +1967,37 @@ impl App {
                     self.fx.grit(at, -along * 1.2, (8.0 * weight) as usize, 0.6 * weight);
                 }
                 Cue::Splash { at, n } => self.fx.splash(at, n),
+                Cue::Slap { at, along, weight, pan } => {
+                    self.pending_sounds |= sound::SLAP | if pan { sound::CLUNK } else { sound::PATTER };
+                    let lively = if self.reduced { 0.3 } else { 1.0 };
+                    self.quake = (t, if pan { 1.1 } else { 0.5 } * weight * lively);
+                    let n = |most: f32| (most * weight * lively) as usize;
+                    self.fx.water(at + Vec3::Y * 0.1, along * 0.9 * weight, n(if pan { 12.0 } else { 20.0 }));
+                    if !pan { self.colony.startle(at); }
+                    if pan {
+                        self.pop.1 -= 2.2 * weight * lively;
+                        self.fx.splash(at, n(26.0));
+                        self.fx.mess(at, n(14.0));
+                        self.fx.sparks(Vec3::new(at.x, 0.75, at.z + 0.6), n(10.0), 1.3);
+                    } else if !self.reduced {
+                        let flat = along.cross(Vec3::Y) * 0.4;
+                        self.dust.stamp(at - flat, at + flat, 0.55 * weight);
+                        self.fx.grit(at, along, n(16.0), 0.8 * weight);
+                    }
+                }
+                Cue::Mess { at, n } => self.fx.mess(at, if self.reduced { n / 3 } else { n }),
+                Cue::Spray { at, to } => {
+                    self.pending_sounds |= sound::SLAP | sound::BREATH;
+                    self.fx.water(at, (to - at) * 1.9 + Vec3::Y * 1.6, if self.reduced { 14 } else { 90 });
+                }
+                Cue::Litter { node, lie } => {
+                    if let Some(k) = self.food.iter().position(|f| f.node == node) {
+                        let n = &self.nodes[node];
+                        let world = Mat4::from_scale_rotation_translation(n.bs * lie.size, lie.rot, lie.at);
+                        let half = n.mesh.map_or(Vec3::splat(0.3), |m| self.meshes[m][0].half);
+                        self.colony.leave(k, self.food[k].is_egg, world, half, self.theta);
+                    }
+                }
                 Cue::Jolt { weight } => {
                     self.pending_sounds |= sound::TUG;
                     self.quake = (t, weight);
@@ -1931,6 +2014,14 @@ impl App {
         match &v {
             Guest::Hiker(v) => self.follow_hiker(v, dt),
             Guest::Firefly(_) | Guest::Firewood(_) | Guest::Toast(_) | Guest::Pets(_) | Guest::Owl(_) => {}
+            Guest::Fish(v) => {
+                // everything is in the air from the moment it lands
+                if v.landed() {
+                    for f in self.food.iter_mut().filter(|f| f.state == FState::Pan) {
+                        f.state = FState::Taken;
+                    }
+                }
+            }
             Guest::Thief(v) => {
                 // the rasher is theirs from when a hand closes on it until it's back in the pan
                 let held = v.rasher().is_some();
@@ -1957,6 +2048,13 @@ impl App {
             if let Guest::Hiker(v) = &v {
                 let n = &mut self.nodes[v.stone.node];
                 (n.t, n.r) = (n.bt, n.br);
+            }
+            if let Guest::Fish(_) = &v {
+                // There's nothing left. Breakfast falls from above again before anybody else can come.
+                for f in self.food.iter_mut() {
+                    f.state = FState::Eaten;
+                }
+                self.last_eat = t - 2.0;
             }
             self.next_visit = t + self.rng.range(18.0, 60.0);
             self.next_expr = t + if matches!(v, Guest::Firewood(_) | Guest::Toast(_)) { 2.35 } else { 0.4 };
