@@ -299,7 +299,7 @@
 
 <script type="module">
 // Scripts are cached for hours, so change v whenever pkg/hearth.js changes, or old copies will meet the new wasm.
-import init, { App } from './pkg/hearth.js?v=25';
+import init, { App } from './pkg/hearth.js?v=26';
 
 const canvas = document.getElementById('stage');
 const hint = document.getElementById('hint');
@@ -312,7 +312,7 @@ const model = (name) => asset(`./models/${name}.bin?v=1`).then(async response =>
   return new Uint8Array(await response.arrayBuffer());
 });
 const [, campfire] = await Promise.all([
-  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=25') }),
+  init({ module_or_path: asset('./pkg/hearth_bg.wasm?v=26') }),
   model('campfire'),
 ]);
 const app = new App(canvas, campfire, reduced);
@@ -539,7 +539,7 @@ if (reduced) events.classList.add('ready'); else loadVisitors();
 
 // The optional mixer and its audio files never block the first frame.
 if (window.AudioContext) {
-  import('./sound.js?v=8').then(({ setupSound }) => { soundFrame = setupSound(app); })
+  import('./sound.js?v=9').then(({ setupSound }) => { soundFrame = setupSound(app); })
     .catch(error => console.warn('Sound unavailable.', error));
 }
 </script>
